@@ -2,6 +2,7 @@
  * Aki's ST Tweaks
  *  1. Scene Notes: hidden OOC nudge, opened from the ☰ menu (under Impersonate)
  *  2. Message Delete Options: trash icon in each message toolbar
+ *  3. Copy Message: copy icon beside the trash icon (with / without markdown)
  * Each feature can be switched on/off in Extensions → Aki's ST Tweaks.
  */
 import { extension_settings, getContext } from "../../../extensions.js";
@@ -28,6 +29,7 @@ function initSettings() {
     const root = (extension_settings[extensionName] = extension_settings[extensionName] || {});
 
     root.deleteOptions = Object.assign({ enabled: true }, root.deleteOptions || {});
+    root.copyOptions = Object.assign({ enabled: true }, root.copyOptions || {});
     root.sceneNotes = root.sceneNotes || {};
     const sn = root.sceneNotes;
 
@@ -597,25 +599,160 @@ function delShowModal(mesId) {
     $("body").append(overlay);
 }
 
-function delAddButtons() {
-    if (!delEnabled()) return;
+/* ------------------------------------------------------------------ */
+/* Shared toolbar: trash icon + copy icon, side by side                */
+/* ------------------------------------------------------------------ */
+
+const copySettings = () => extension_settings[extensionName].copyOptions;
+const copyEnabled = () => copySettings().enabled !== false;
+
+function toolbarAdd() {
+    const wantDel = delEnabled();
+    const wantCopy = copyEnabled();
+    if (!wantDel && !wantCopy) return;
+
     $("#chat .mes").each(function () {
         const buttons = $(this).find(".mes_buttons").first();
-        if (!buttons.length || buttons.find(".mdo_delete_btn").length) return;
-        buttons.prepend(
-            $(`<div class="mes_button mdo_delete_btn fa-solid fa-trash-can interactable" title="Delete options" tabindex="0"></div>`)
-        );
+        if (!buttons.length) return;
+
+        if (wantDel && !buttons.find(".mdo_delete_btn").length) {
+            buttons.prepend(
+                $(`<div class="mes_button mdo_delete_btn fa-solid fa-trash-can interactable" title="Delete options" tabindex="0"></div>`)
+            );
+        }
+
+        if (wantCopy && !buttons.find(".aki_copy_btn").length) {
+            const copyBtn = $(`<div class="mes_button aki_copy_btn fa-solid fa-copy interactable" title="Copy message" tabindex="0"></div>`);
+            const del = buttons.find(".mdo_delete_btn").first();
+            if (del.length) del.after(copyBtn);   // right beside the trash icon
+            else buttons.prepend(copyBtn);
+        }
     });
 }
 
-function delRemoveButtons() {
-    $(".mdo_delete_btn").remove();
-    delCloseModal();
+function toolbarRefresh() {
+    if (!delEnabled()) {
+        $(".mdo_delete_btn").remove();
+        delCloseModal();
+    }
+    if (!copyEnabled()) {
+        $(".aki_copy_btn").remove();
+        copyCloseModal();
+    }
+    toolbarAdd();
 }
 
-function delRefresh() {
-    if (delEnabled()) delAddButtons();
-    else delRemoveButtons();
+/* ================================================================== */
+/* FEATURE 3: Copy message (with or without markdown)                  */
+/* ================================================================== */
+
+function copyGetRaw(mesId) {
+    const ctx = getContext();
+    const msg = ctx.chat[mesId];
+    if (!msg) return "";
+    let text = String(msg.mes ?? "");
+    try {
+        if (typeof ctx.substituteParams === "function") text = ctx.substituteParams(text);
+    } catch (e) { /* keep unsubstituted text */ }
+    return text;
+}
+
+function copyStripMarkdown(text) {
+    return text
+        .replace(/<br\s*\/?>/gi, "\n")
+        .replace(/<\/?(?:i|b|em|strong|u|s|p|span|div|q)(?:\s[^>]*)?>/gi, "")
+        .replace(/```[^\n]*\n?([\s\S]*?)```/g, "$1")
+        .replace(/`([^`\n]+)`/g, "$1")
+        .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+        .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+        .replace(/^\s{0,3}>\s?/gm, "")
+        .replace(/\*\*\*(.+?)\*\*\*/gs, "$1")
+        .replace(/\*\*(.+?)\*\*/gs, "$1")
+        .replace(/\*(.+?)\*/gs, "$1")
+        .replace(/(^|\W)__(.+?)__(?=\W|$)/gs, "$1$2")
+        .replace(/(^|\W)_(.+?)_(?=\W|$)/gs, "$1$2")
+        .replace(/~~(.+?)~~/gs, "$1")
+        .trim();
+}
+
+async function copyToClipboard(text) {
+    try {
+        if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(text);
+            return true;
+        }
+    } catch (e) { /* fall through to the fallback */ }
+
+    try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.top = "0";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+        const ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        return ok;
+    } catch (e) {
+        return false;
+    }
+}
+
+async function copyDo(mesId, withMarkdown) {
+    const raw = copyGetRaw(mesId);
+    if (!raw.trim()) {
+        toast("warning", "This message is empty.");
+        return;
+    }
+    const text = withMarkdown ? raw : copyStripMarkdown(raw);
+    const ok = await copyToClipboard(text);
+    if (ok) toast("success", withMarkdown ? "Copied (with markdown)" : "Copied (without markdown)");
+    else toast("error", "Couldn't copy. Your browser blocked clipboard access.");
+}
+
+function copyCloseModal() {
+    $("#aki_copy_overlay").remove();
+}
+
+function copyShowModal(mesId) {
+    copyCloseModal();
+
+    const overlay = $(`
+        <div id="aki_copy_overlay">
+            <div class="mdo-modal">
+                <h3>Copy message #${mesId}</h3>
+                <div class="mdo-buttons">
+                    <div id="aki_copy_md" class="menu_button">Copy with markdown</div>
+                    <div id="aki_copy_plain" class="menu_button">Copy without markdown</div>
+                    <div id="aki_copy_cancel" class="menu_button">Cancel</div>
+                </div>
+            </div>
+        </div>
+    `);
+
+    overlay.on("click", (e) => { if (e.target.id === "aki_copy_overlay") copyCloseModal(); });
+    overlay.find("#aki_copy_cancel").on("click", copyCloseModal);
+    overlay.find("#aki_copy_md").on("click", async () => { copyCloseModal(); await copyDo(mesId, true); });
+    overlay.find("#aki_copy_plain").on("click", async () => { copyCloseModal(); await copyDo(mesId, false); });
+
+    $("body").append(overlay);
+}
+
+function initCopyOptions() {
+    $(document).on("click", ".aki_copy_btn", function (e) {
+        e.stopPropagation();
+        const mesId = Number($(this).closest(".mes").attr("mesid"));
+        if (Number.isNaN(mesId)) {
+            toast("error", "Could not find message ID");
+            return;
+        }
+        copyShowModal(mesId);
+    });
+    toolbarAdd();
 }
 
 function initDeleteOptions() {
@@ -630,11 +767,11 @@ function initDeleteOptions() {
         delShowModal(mesId);
     });
 
-    delAddButtons();
+    toolbarAdd();
 
     const chat = document.getElementById("chat");
     if (chat) {
-        new MutationObserver(() => delAddButtons()).observe(chat, { childList: true, subtree: true });
+        new MutationObserver(() => toolbarAdd()).observe(chat, { childList: true, subtree: true });
     } else {
         console.warn(`[${extensionName}] #chat not found, delete icons will not appear on new messages`);
     }
@@ -662,7 +799,7 @@ jQuery(async () => {
         $("#aki_delete_enabled").prop("checked", delEnabled()).on("input", function () {
             delSettings().enabled = Boolean($(this).prop("checked"));
             save();
-            delRefresh();
+            toolbarRefresh();
             toast("info", `Message delete options ${delSettings().enabled ? "enabled" : "disabled"}`);
         });
 
@@ -678,6 +815,13 @@ jQuery(async () => {
             refreshUI();
             toast("info", `Scene notes ${getSettings().enabled ? "enabled" : "disabled"}`);
         });
+
+        $("#aki_copy_enabled").prop("checked", copyEnabled()).on("input", function () {
+            copySettings().enabled = Boolean($(this).prop("checked"));
+            save();
+            toolbarRefresh();
+            toast("info", `Copy message ${copySettings().enabled ? "enabled" : "disabled"}`);
+        });
     } catch (error) {
         console.warn(`[${extensionName}] Could not load settings.html:`, error);
     }
@@ -688,6 +832,13 @@ jQuery(async () => {
         console.log(`[${extensionName}] ✅ Message delete options ready`);
     } catch (error) {
         console.error(`[${extensionName}] ❌ Message delete options failed:`, error);
+    }
+
+    try {
+        initCopyOptions();
+        console.log(`[${extensionName}] ✅ Copy message ready`);
+    } catch (error) {
+        console.error(`[${extensionName}] ❌ Copy message failed:`, error);
     }
 
     try {
