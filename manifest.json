@@ -1,0 +1,11 @@
+{
+  "display_name": "Aki's ST Tweaks",
+  "loading_order": 100,
+  "requires": [],
+  "optional": [],
+  "js": "aki-tweaks.js",
+  "css": "aki-tweaks.css",
+  "author": "Akiivilii",
+  "version": "1.0.0",
+  "homePage": "https://github.com/springdragon562/Akis-ST-tweaks"
+}
