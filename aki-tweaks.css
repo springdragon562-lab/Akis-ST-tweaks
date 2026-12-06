@@ -403,3 +403,30 @@
     text-align: center;
 }
 #mdo_btn_after { border-color: #c0392b; }
+
+/* ---------- Copy message popup ---------- */
+#aki_copy_overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 99999;
+    background: rgba(0, 0, 0, 0.6);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+#aki_copy_overlay .mdo-modal {
+    background: var(--SmartThemeBlurTintColor, #1e1e24);
+    border: 1px solid var(--SmartThemeBorderColor, #444);
+    border-radius: 14px;
+    padding: 18px;
+    width: min(90vw, 360px);
+    color: var(--SmartThemeBodyColor, #ddd);
+}
+#aki_copy_overlay .mdo-modal h3 { margin: 0 0 14px 0; text-align: center; }
+#aki_copy_overlay .mdo-buttons { display: flex; flex-direction: column; gap: 10px; }
+#aki_copy_overlay .mdo-buttons .menu_button {
+    width: 100%;
+    margin: 0;
+    justify-content: center;
+    text-align: center;
+}
