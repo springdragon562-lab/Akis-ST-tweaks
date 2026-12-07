@@ -3,6 +3,7 @@
  *  1. Scene Notes: hidden OOC nudge, opened from the ☰ menu (under Impersonate)
  *  2. Message Delete Options: trash icon in each message toolbar
  *  3. Copy Message: copy icon beside the trash icon (with / without markdown)
+ *  4. Character Folders: folder button beside the character search icon
  * Each feature can be switched on/off in Extensions → Aki's ST Tweaks.
  */
 import { extension_settings, getContext } from "../../../extensions.js";
@@ -30,6 +31,8 @@ function initSettings() {
 
     root.deleteOptions = Object.assign({ enabled: true }, root.deleteOptions || {});
     root.copyOptions = Object.assign({ enabled: true }, root.copyOptions || {});
+    root.folders = Object.assign({ enabled: true, hideInList: false, list: [] }, root.folders || {});
+    if (!Array.isArray(root.folders.list)) root.folders.list = [];
     root.sceneNotes = root.sceneNotes || {};
     const sn = root.sceneNotes;
 
@@ -777,6 +780,446 @@ function initDeleteOptions() {
     }
 }
 
+/* ================================================================== */
+/* FEATURE 4: Character folders (button beside the search icon)        */
+/* ================================================================== */
+
+const fldSettings = () => extension_settings[extensionName].folders;
+const fldEnabled = () => fldSettings().enabled !== false;
+
+let fldViewId = null;      // folder currently open in the viewer
+let fldEditId = null;      // folder being edited (null = new folder)
+let fldSelected = new Set();
+let fldMarkQueued = false;
+
+function fldChars() {
+    const chars = getContext().characters;
+    return Array.isArray(chars) ? chars : [];
+}
+
+function fldAvatarUrl(avatar) {
+    try {
+        if (typeof ST.getThumbnailUrl === "function") return ST.getThumbnailUrl("avatar", avatar);
+    } catch (e) { /* use fallback */ }
+    return `/thumbnail?type=avatar&file=${encodeURIComponent(avatar)}`;
+}
+
+function fldFind(id) {
+    return fldSettings().list.find(f => f.id === id);
+}
+
+// Cards of a folder that still exist, sorted by name
+function fldCards(folder) {
+    const byAvatar = new Map(fldChars().map(c => [c.avatar, c]));
+    return folder.chars
+        .map(a => byAvatar.get(a))
+        .filter(Boolean)
+        .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+}
+
+function fldBuildUI() {
+    const html = `
+    <div id="fld_overlay" class="sn-overlay">
+        <div class="sn-sheet">
+            <div class="sn-handle" id="fld_handle"></div>
+            <div class="sn-head"><h2>Folders</h2></div>
+            <p class="sn-sub">Group your character cards. Tap a folder to open it.</p>
+            <div class="sn-tpl-actions">
+                <button type="button" class="sn-pill sn-pill-main" id="fld_new"><i class="fa-solid fa-folder-plus"></i> Create folder</button>
+            </div>
+            <div class="sn-tpl-box"><div class="sn-tpl-list" id="fld_list"></div></div>
+            <button type="button" class="sn-btn sn-big" id="fld_close" style="margin-top:18px">Close</button>
+        </div>
+    </div>
+
+    <div id="fld_view_overlay" class="sn-overlay sn-overlay-2">
+        <div class="sn-sheet">
+            <div class="sn-handle" id="fld_view_handle"></div>
+            <div class="sn-head"><h2 id="fld_view_title">Folder</h2></div>
+            <p class="sn-sub" id="fld_view_sub"></p>
+            <div class="sn-tpl-box"><div class="sn-tpl-list" id="fld_view_list"></div></div>
+            <div class="sn-footer-btns" style="margin-top:18px">
+                <button type="button" class="sn-btn sn-big sn-use" id="fld_view_edit"><i class="fa-solid fa-pen"></i> Edit folder</button>
+                <button type="button" class="sn-btn sn-big" id="fld_view_close">Back</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="fld_edit_overlay" class="sn-overlay sn-overlay-3">
+        <div class="sn-sheet">
+            <div class="sn-handle" id="fld_edit_handle"></div>
+            <div class="sn-head"><h2 id="fld_edit_title">New folder</h2></div>
+            <div class="sn-label">Folder name</div>
+            <input type="text" id="fld_edit_name" class="sn-input" maxlength="60" placeholder="e.g. Favorites" />
+            <div class="sn-label">Choose cards</div>
+            <div class="sn-tpl-actions" style="margin-bottom:12px">
+                <button type="button" class="sn-pill" id="fld_sel_shown">Select shown</button>
+                <button type="button" class="sn-pill" id="fld_sel_clear">Clear</button>
+            </div>
+            <div class="sn-tpl-box">
+                <div class="sn-search">
+                    <i class="fa-solid fa-magnifying-glass"></i>
+                    <input type="text" id="fld_edit_search" placeholder="Search cards…" />
+                </div>
+                <div class="sn-tpl-list" id="fld_edit_list"></div>
+            </div>
+            <div class="sn-status" id="fld_edit_count"></div>
+            <div class="sn-footer-btns">
+                <button type="button" class="sn-btn sn-big sn-use" id="fld_edit_save"><i class="fa-solid fa-check"></i> Save</button>
+                <button type="button" class="sn-btn sn-big" id="fld_edit_cancel">Cancel</button>
+            </div>
+        </div>
+    </div>`;
+    $("body").append(html);
+}
+
+/* ---------- Rendering ---------- */
+
+function fldRenderList() {
+    const list = $("#fld_list").empty();
+    const folders = fldSettings().list.slice().sort((a, b) => a.name.localeCompare(b.name));
+
+    if (!folders.length) {
+        list.append($("<div class='sn-empty'>").text("No folders yet. Tap “Create folder” to make one."));
+        return;
+    }
+
+    folders.forEach(f => {
+        const count = fldCards(f).length;
+        const row = $("<div class='sn-tpl-row'>").attr("data-id", f.id);
+        row.append($("<div class='sn-tpl-ico'><i class='fa-solid fa-folder'></i></div>"));
+        row.append(
+            $("<div class='sn-tpl-body'>").append(
+                $("<div class='sn-tpl-name'>").text(f.name),
+                $("<div class='sn-tpl-prev'>").text(`${count} ${count === 1 ? "card" : "cards"}`)
+            )
+        );
+        row.append(
+            $("<div class='sn-tpl-btns'>").append(
+                $("<button type='button' class='sn-circle fld-edit' title='Edit'><i class='fa-solid fa-pen'></i></button>"),
+                $("<button type='button' class='sn-circle fld-del' title='Delete folder'><i class='fa-solid fa-trash'></i></button>")
+            )
+        );
+        list.append(row);
+    });
+}
+
+function fldRenderView() {
+    const f = fldFind(fldViewId);
+    if (!f) {
+        closeOverlay("#fld_view_overlay");
+        return;
+    }
+    const cards = fldCards(f);
+    $("#fld_view_title").text(f.name);
+    $("#fld_view_sub").text(`${cards.length} ${cards.length === 1 ? "card" : "cards"} · tap one to open its chat`);
+
+    const list = $("#fld_view_list").empty();
+    if (!cards.length) {
+        list.append($("<div class='sn-empty'>").text("This folder is empty. Tap “Edit folder” to add cards."));
+        return;
+    }
+    cards.forEach(c => {
+        const row = $("<div class='sn-tpl-row fld-card'>").attr("data-av", c.avatar);
+        row.append($("<img class='ft-ava' loading='lazy' alt=''>").attr("src", fldAvatarUrl(c.avatar)));
+        row.append($("<div class='sn-tpl-body'>").append($("<div class='sn-tpl-name'>").text(c.name)));
+        row.append($("<i class='fa-solid fa-chevron-right ft-chev'></i>"));
+        list.append(row);
+    });
+}
+
+function fldShownInPicker() {
+    const q = String($("#fld_edit_search").val() || "").trim().toLowerCase();
+    return fldChars()
+        .slice()
+        .sort((a, b) => String(a.name).localeCompare(String(b.name)))
+        .filter(c => !q || String(c.name).toLowerCase().includes(q));
+}
+
+function fldRenderPicker() {
+    const list = $("#fld_edit_list").empty();
+    const shown = fldShownInPicker();
+
+    if (!shown.length) {
+        list.append($("<div class='sn-empty'>").text("No cards match your search."));
+    }
+    shown.forEach(c => {
+        const on = fldSelected.has(c.avatar);
+        const row = $("<div class='sn-tpl-row fld-pick'>").attr("data-av", c.avatar).toggleClass("sn-selected", on);
+        row.append($("<img class='ft-ava' loading='lazy' alt=''>").attr("src", fldAvatarUrl(c.avatar)));
+        row.append($("<div class='sn-tpl-body'>").append($("<div class='sn-tpl-name'>").text(c.name)));
+        row.append($(`<i class="ft-check ${on ? "fa-solid fa-square-check" : "fa-regular fa-square"}"></i>`));
+        list.append(row);
+    });
+    const n = fldSelected.size;
+    $("#fld_edit_count").text(`${n} ${n === 1 ? "card" : "cards"} selected`);
+}
+
+/* ---------- Actions ---------- */
+
+function fldCloseAll() {
+    closeOverlay("#fld_edit_overlay");
+    closeOverlay("#fld_view_overlay");
+    closeOverlay("#fld_overlay");
+}
+
+function fldOpenList() {
+    fldRenderList();
+    openOverlay("#fld_overlay");
+}
+
+function fldOpenFolder(id) {
+    fldViewId = id;
+    fldRenderView();
+    openOverlay("#fld_view_overlay");
+}
+
+function fldOpenEditor(id) {
+    fldEditId = id || null;
+    const f = id ? fldFind(id) : null;
+    $("#fld_edit_title").text(f ? "Edit folder" : "New folder");
+    $("#fld_edit_name").val(f ? f.name : "");
+    $("#fld_edit_search").val("");
+    fldSelected = new Set(f ? f.chars : []);
+    fldRenderPicker();
+    openOverlay("#fld_edit_overlay");
+}
+
+function fldSaveEditor() {
+    const name = String($("#fld_edit_name").val() || "").trim();
+    if (!name) {
+        toast("warning", "Give the folder a name.");
+        return;
+    }
+    const chars = Array.from(fldSelected);
+    const s = fldSettings();
+
+    if (fldEditId) {
+        const f = fldFind(fldEditId);
+        if (f) { f.name = name; f.chars = chars; }
+    } else {
+        s.list.push({ id: uid(), name, chars, created: Date.now() });
+    }
+
+    save();
+    closeOverlay("#fld_edit_overlay");
+    fldRenderList();
+    if ($("#fld_view_overlay").hasClass("sn-open")) fldRenderView();
+    fldMarkList();
+    toast("success", fldEditId ? "Folder updated" : "Folder created");
+}
+
+function fldDelete(id) {
+    const f = fldFind(id);
+    if (!f) return;
+    if (!window.confirm(`Delete the folder “${f.name}”? Your character cards are NOT deleted.`)) return;
+    const s = fldSettings();
+    s.list = s.list.filter(x => x.id !== id);
+    if (fldViewId === id) closeOverlay("#fld_view_overlay");
+    save();
+    fldRenderList();
+    fldMarkList();
+}
+
+async function fldOpenCharacter(avatar) {
+    const chid = fldChars().findIndex(c => c.avatar === avatar);
+    if (chid < 0) {
+        toast("error", "Character not found.");
+        return;
+    }
+    fldCloseAll();
+    try {
+        if (typeof ST.selectCharacterById === "function") {
+            await ST.selectCharacterById(String(chid));
+            return;
+        }
+    } catch (error) {
+        console.error(`[${extensionName}] selectCharacterById failed:`, error);
+    }
+    const el = $(`#rm_print_characters_block .character_select[chid="${chid}"]`).first();
+    if (el.length) el.trigger("click");
+    else toast("error", "Couldn't open this card.");
+}
+
+/* ---------- Optional: hide foldered cards from the main list ---------- */
+
+function fldMarkList() {
+    const inFolder = new Set();
+    fldSettings().list.forEach(f => f.chars.forEach(a => inFolder.add(a)));
+    const chars = fldChars();
+
+    $("#rm_print_characters_block .character_select").each(function () {
+        const chid = $(this).attr("chid") ?? $(this).attr("data-chid");
+        const avatar = chars[chid]?.avatar;
+        $(this).toggleClass("aki-in-folder", !!avatar && inFolder.has(avatar));
+    });
+
+    // While searching, show everything so nothing is "lost" inside a folder
+    const searching = String($("#character_search_bar").val() || "").trim().length > 0;
+    $("body").toggleClass("aki-hide-foldered", fldEnabled() && !!fldSettings().hideInList && !searching);
+}
+
+function fldQueueMark() {
+    if (fldMarkQueued) return;
+    fldMarkQueued = true;
+    requestAnimationFrame(() => {
+        fldMarkQueued = false;
+        fldMarkList();
+    });
+}
+
+/* ---------- The folder button (beside the search icon) ---------- */
+
+function fldInsertButton() {
+    if ($("#aki_folder_btn").length) return true;
+
+    const btn = $(
+        `<div id="aki_folder_btn" class="menu_button fa-solid fa-folder faSmallFontSquareFix interactable" title="Character folders" tabindex="0"></div>`
+    );
+
+    let where = null;
+    const form = $("#form_character_search_form").first();
+    const bar = $("#character_search_bar").first();
+    const icon = $("#rm_characters_block .fa-magnifying-glass, #rm_characters_block .fa-search").first();
+
+    if (form.length) {
+        form.before(btn);
+        where = "search form";
+    } else if (bar.length) {
+        const f = bar.closest("form");
+        (f.length ? f : bar).before(btn);
+        where = "search bar";
+    } else if (icon.length) {
+        const p = icon.parent();
+        if (p.is("#rm_characters_block")) icon.before(btn);
+        else p.before(btn);
+        where = "search icon";
+    } else if ($("#character_sort_order").length) {
+        $("#character_sort_order").after(btn);
+        where = "sort dropdown";
+    }
+
+    if (!where) return false;
+    console.log(`[${extensionName}] Folder button placed next to: ${where}`);
+    btn.toggleClass("sn-hidden", !fldEnabled());
+    return true;
+}
+
+function fldInsertFallback() {
+    if ($("#aki_folder_btn").length) return;
+    const btn = $(
+        `<div id="aki_folder_btn" class="menu_button fa-solid fa-folder faSmallFontSquareFix interactable" title="Character folders" tabindex="0"></div>`
+    );
+    const block = $("#rm_characters_block").first();
+    if (!block.length) {
+        console.warn(`[${extensionName}] Could not find the character panel for the folder button`);
+        return;
+    }
+    block.prepend(btn);
+    btn.toggleClass("sn-hidden", !fldEnabled());
+    toast("warning", "Couldn't find the search bar, so the folder button is at the top of the character panel.");
+}
+
+function fldRefresh() {
+    $("#aki_folder_btn").toggleClass("sn-hidden", !fldEnabled());
+    if (!fldEnabled()) fldCloseAll();
+    fldMarkList();
+}
+
+/* ---------- Events ---------- */
+
+function fldBind() {
+    $(document).on("click", "#aki_folder_btn", e => {
+        e.stopPropagation();
+        fldOpenList();
+    });
+
+    // Folder list sheet
+    $("#fld_overlay").on("click", e => { if (e.target.id === "fld_overlay") closeOverlay("#fld_overlay"); });
+    $("#fld_handle, #fld_close").on("click", () => closeOverlay("#fld_overlay"));
+    $("#fld_new").on("click", () => fldOpenEditor(null));
+    $("#fld_list").on("click", ".sn-tpl-row", function () {
+        fldOpenFolder(String($(this).attr("data-id")));
+    });
+    $("#fld_list").on("click", ".fld-edit", function (e) {
+        e.stopPropagation();
+        fldOpenEditor(String($(this).closest(".sn-tpl-row").attr("data-id")));
+    });
+    $("#fld_list").on("click", ".fld-del", function (e) {
+        e.stopPropagation();
+        fldDelete(String($(this).closest(".sn-tpl-row").attr("data-id")));
+    });
+
+    // Folder viewer sheet
+    $("#fld_view_overlay").on("click", e => { if (e.target.id === "fld_view_overlay") closeOverlay("#fld_view_overlay"); });
+    $("#fld_view_handle, #fld_view_close").on("click", () => closeOverlay("#fld_view_overlay"));
+    $("#fld_view_edit").on("click", () => { if (fldViewId) fldOpenEditor(fldViewId); });
+    $("#fld_view_list").on("click", ".fld-card", function () {
+        fldOpenCharacter(String($(this).attr("data-av")));
+    });
+
+    // Editor / multiselect sheet
+    $("#fld_edit_overlay").on("click", e => { if (e.target.id === "fld_edit_overlay") closeOverlay("#fld_edit_overlay"); });
+    $("#fld_edit_handle, #fld_edit_cancel").on("click", () => closeOverlay("#fld_edit_overlay"));
+    $("#fld_edit_search").on("input", fldRenderPicker);
+    $("#fld_edit_save").on("click", fldSaveEditor);
+    $("#fld_sel_shown").on("click", () => {
+        fldShownInPicker().forEach(c => fldSelected.add(c.avatar));
+        fldRenderPicker();
+    });
+    $("#fld_sel_clear").on("click", () => {
+        fldSelected.clear();
+        fldRenderPicker();
+    });
+    $("#fld_edit_list").on("click", ".fld-pick", function () {
+        const av = String($(this).attr("data-av"));
+        if (fldSelected.has(av)) fldSelected.delete(av);
+        else fldSelected.add(av);
+        // Update just this row so the list doesn't jump while scrolling
+        const on = fldSelected.has(av);
+        $(this).toggleClass("sn-selected", on);
+        $(this).find(".ft-check").attr("class", `ft-check ${on ? "fa-solid fa-square-check" : "fa-regular fa-square"}`);
+        const n = fldSelected.size;
+        $("#fld_edit_count").text(`${n} ${n === 1 ? "card" : "cards"} selected`);
+    });
+
+    // Escape closes the top-most folder sheet
+    $(document).on("keydown", e => {
+        if (e.key !== "Escape") return;
+        if ($("#fld_edit_overlay").hasClass("sn-open")) closeOverlay("#fld_edit_overlay");
+        else if ($("#fld_view_overlay").hasClass("sn-open")) closeOverlay("#fld_view_overlay");
+        else if ($("#fld_overlay").hasClass("sn-open")) closeOverlay("#fld_overlay");
+    });
+
+    // Keep the optional "hide foldered cards" marks up to date
+    $(document).on("input", "#character_search_bar", fldQueueMark);
+    const block = document.getElementById("rm_print_characters_block");
+    if (block) {
+        new MutationObserver(fldQueueMark).observe(block, { childList: true, subtree: true });
+    }
+}
+
+function initFolders() {
+    fldBuildUI();
+    fldBind();
+
+    if (!fldInsertButton()) {
+        // The character panel may not be ready yet, try again for a few seconds
+        let tries = 0;
+        const timer = setInterval(() => {
+            tries++;
+            if (fldInsertButton()) {
+                clearInterval(timer);
+            } else if (tries >= 8) {
+                clearInterval(timer);
+                fldInsertFallback();
+            }
+        }, 800);
+    }
+
+    fldRefresh();
+}
+
 /* ------------------------------------------------------------------ */
 /* Init                                                                */
 /* ------------------------------------------------------------------ */
@@ -822,6 +1265,19 @@ jQuery(async () => {
             toolbarRefresh();
             toast("info", `Copy message ${copySettings().enabled ? "enabled" : "disabled"}`);
         });
+
+        $("#aki_folders_enabled").prop("checked", fldEnabled()).on("input", function () {
+            fldSettings().enabled = Boolean($(this).prop("checked"));
+            save();
+            fldRefresh();
+            toast("info", `Character folders ${fldSettings().enabled ? "enabled" : "disabled"}`);
+        });
+
+        $("#aki_folders_hide").prop("checked", !!fldSettings().hideInList).on("input", function () {
+            fldSettings().hideInList = Boolean($(this).prop("checked"));
+            save();
+            fldMarkList();
+        });
     } catch (error) {
         console.warn(`[${extensionName}] Could not load settings.html:`, error);
     }
@@ -839,6 +1295,13 @@ jQuery(async () => {
         console.log(`[${extensionName}] ✅ Copy message ready`);
     } catch (error) {
         console.error(`[${extensionName}] ❌ Copy message failed:`, error);
+    }
+
+    try {
+        initFolders();
+        console.log(`[${extensionName}] ✅ Character folders ready`);
+    } catch (error) {
+        console.error(`[${extensionName}] ❌ Character folders failed:`, error);
     }
 
     try {
