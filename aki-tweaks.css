@@ -430,3 +430,21 @@
     justify-content: center;
     text-align: center;
 }
+
+/* ---------- Character folders ---------- */
+.ft-ava {
+    flex: 0 0 auto;
+    width: 46px;
+    height: 46px;
+    border-radius: 12px;
+    object-fit: cover;
+    background: #3f4663;
+}
+.ft-chev { color: #8a90a6; flex: 0 0 auto; padding: 0 6px; }
+.ft-check { font-size: 1.5em; color: #8a90a6; flex: 0 0 auto; padding: 0 4px; }
+.sn-selected .ft-check { color: #aeb9ff; }
+
+/* Optional: hide cards that live in a folder from the main character list */
+body.aki-hide-foldered #rm_print_characters_block .character_select.aki-in-folder {
+    display: none !important;
+}
