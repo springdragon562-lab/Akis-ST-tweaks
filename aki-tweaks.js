@@ -62,8 +62,8 @@ function isNoteLive() {
     return !!(s.enabled && s.note.active && s.note.text.trim().length > 0);
 }
 
-function toast(type, msg) {
-    try { toastr[type](msg, "Scene Notes"); } catch (e) { /* ignore */ }
+function toast(type, msg, title = "Aki's ST Tweaks") {
+    try { toastr[type](msg, title); } catch (e) { /* ignore */ }
 }
 
 function uid() {
@@ -137,7 +137,7 @@ function hookEvents() {
     const { eventSource, event_types } = ST;
     if (!eventSource || !event_types) {
         console.error(`[${extensionName}] eventSource not available, notes will not be injected`);
-        toast("error", "Could not hook into generation events.");
+        toast("error", "Could not hook into generation events.", "Scene Notes");
         return;
     }
     eventSource.on(event_types.GENERATION_STARTED, onGenerationStarted);
@@ -354,7 +354,7 @@ function saveEditor() {
     const name = String($("#sn_edit_name").val() || "").trim() || "Untitled";
     const text = String($("#sn_edit_text").val() || "").trim();
     if (!text) {
-        toast("warning", "Write a note first.");
+        toast("warning", "Write a note first.", "Scene Notes");
         return;
     }
     const templates = getSettings().templates;
@@ -369,7 +369,7 @@ function saveEditor() {
     save();
     closeOverlay("#sn_edit_overlay");
     renderTemplates();
-    toast("success", "Template saved");
+    toast("success", "Template saved", "Scene Notes");
 }
 
 function useSelectedTemplate() {
@@ -382,7 +382,7 @@ function useSelectedTemplate() {
     save();
     refreshUI();
     closeOverlay("#sn_tpl_overlay");
-    toast("success", `Applied “${t.name}”`);
+    toast("success", `Applied “${t.name}”`, "Scene Notes");
 }
 
 /* ------------------------------------------------------------------ */
@@ -421,7 +421,7 @@ function bindUI() {
         const n = note();
         if (this.checked) {
             if (!n.text.trim()) {
-                toast("info", "Write a note first.");
+                toast("info", "Write a note first.", "Scene Notes");
                 this.checked = false;
                 return;
             }
@@ -554,10 +554,10 @@ async function delRunSlash(command) {
 async function delOnly(mesId) {
     try {
         await delRunSlash(`/cut ${mesId}`);
-        toast("success", "Message deleted");
+        toast("success", "Message deleted", "Delete Options");
     } catch (error) {
         console.error(`[${extensionName}] Delete failed:`, error);
-        toast("error", "Delete failed. Check console.");
+        toast("error", "Delete failed. Check console.", "Delete Options");
     }
 }
 
@@ -566,10 +566,10 @@ async function delThisAndAfter(mesId) {
         const last = getContext().chat.length - 1;
         const command = last > mesId ? `/cut ${mesId}-${last}` : `/cut ${mesId}`;
         await delRunSlash(command);
-        toast("success", "Messages deleted");
+        toast("success", "Messages deleted", "Delete Options");
     } catch (error) {
         console.error(`[${extensionName}] Delete failed:`, error);
-        toast("error", "Delete failed. Check console.");
+        toast("error", "Delete failed. Check console.", "Delete Options");
     }
 }
 
@@ -708,13 +708,13 @@ async function copyToClipboard(text) {
 async function copyDo(mesId, withMarkdown) {
     const raw = copyGetRaw(mesId);
     if (!raw.trim()) {
-        toast("warning", "This message is empty.");
+        toast("warning", "This message is empty.", "Copy Message");
         return;
     }
     const text = withMarkdown ? raw : copyStripMarkdown(raw);
     const ok = await copyToClipboard(text);
-    if (ok) toast("success", withMarkdown ? "Copied (with markdown)" : "Copied (without markdown)");
-    else toast("error", "Couldn't copy. Your browser blocked clipboard access.");
+    if (ok) toast("success", withMarkdown ? "Copied (with markdown)" : "Copied (without markdown)", "Copy Message");
+    else toast("error", "Couldn't copy. Your browser blocked clipboard access.", "Copy Message");
 }
 
 function copyCloseModal() {
@@ -750,7 +750,7 @@ function initCopyOptions() {
         e.stopPropagation();
         const mesId = Number($(this).closest(".mes").attr("mesid"));
         if (Number.isNaN(mesId)) {
-            toast("error", "Could not find message ID");
+            toast("error", "Could not find message ID", "Copy Message");
             return;
         }
         copyShowModal(mesId);
@@ -764,7 +764,7 @@ function initDeleteOptions() {
         e.stopPropagation();
         const mesId = Number($(this).closest(".mes").attr("mesid"));
         if (Number.isNaN(mesId)) {
-            toast("error", "Could not find message ID");
+            toast("error", "Could not find message ID", "Delete Options");
             return;
         }
         delShowModal(mesId);
@@ -871,6 +871,13 @@ function fldBuildUI() {
         </div>
     </div>`;
     $("body").append(html);
+
+    // Taps inside our sheets must not reach SillyTavern, otherwise it treats them as
+    // "clicked outside" and closes the Character Management panel behind the sheet.
+    $("#fld_overlay, #fld_view_overlay, #fld_edit_overlay").on(
+        "click mousedown mouseup pointerdown pointerup",
+        e => e.stopPropagation()
+    );
 }
 
 /* ---------- Rendering ---------- */
@@ -988,7 +995,7 @@ function fldOpenEditor(id) {
 function fldSaveEditor() {
     const name = String($("#fld_edit_name").val() || "").trim();
     if (!name) {
-        toast("warning", "Give the folder a name.");
+        toast("warning", "Give the folder a name.", "Folders");
         return;
     }
     const chars = Array.from(fldSelected);
@@ -1006,7 +1013,7 @@ function fldSaveEditor() {
     fldRenderList();
     if ($("#fld_view_overlay").hasClass("sn-open")) fldRenderView();
     fldMarkList();
-    toast("success", fldEditId ? "Folder updated" : "Folder created");
+    toast("success", fldEditId ? "Folder updated" : "Folder created", "Folders");
 }
 
 function fldDelete(id) {
@@ -1024,21 +1031,41 @@ function fldDelete(id) {
 async function fldOpenCharacter(avatar) {
     const chid = fldChars().findIndex(c => c.avatar === avatar);
     if (chid < 0) {
-        toast("error", "Character not found.");
+        toast("error", "Character not found.", "Folders");
         return;
     }
     fldCloseAll();
+
     try {
         if (typeof ST.selectCharacterById === "function") {
-            await ST.selectCharacterById(String(chid));
-            return;
+            await ST.selectCharacterById(String(chid), { switchMenu: true });
+        } else {
+            const el = $(`#rm_print_characters_block .character_select[chid="${chid}"]`).first();
+            if (!el.length) {
+                toast("error", "Couldn't open this card.", "Folders");
+                return;
+            }
+            el.trigger("click");
         }
     } catch (error) {
         console.error(`[${extensionName}] selectCharacterById failed:`, error);
     }
-    const el = $(`#rm_print_characters_block .character_select[chid="${chid}"]`).first();
-    if (el.length) el.trigger("click");
-    else toast("error", "Couldn't open this card.");
+
+    fldShowEditor();
+}
+
+// Land on the character card editor, with the Character Management panel open
+function fldShowEditor() {
+    setTimeout(() => {
+        const panel = $("#right-nav-panel");
+        if (panel.length && !panel.is(":visible")) {
+            $("#rightNavDrawerIcon").trigger("click");
+        }
+        const editor = $("#rm_ch_create_block");
+        if (editor.length && !editor.is(":visible")) {
+            $("#rm_button_selected_ch").trigger("click");
+        }
+    }, 250);
 }
 
 /* ---------- Optional: hide foldered cards from the main list ---------- */
@@ -1117,7 +1144,7 @@ function fldInsertFallback() {
     }
     block.prepend(btn);
     btn.toggleClass("sn-hidden", !fldEnabled());
-    toast("warning", "Couldn't find the search bar, so the folder button is at the top of the character panel.");
+    toast("warning", "Couldn't find the search bar, so the folder button is at the top of the character panel.", "Folders");
 }
 
 function fldRefresh() {
@@ -1243,7 +1270,7 @@ jQuery(async () => {
             delSettings().enabled = Boolean($(this).prop("checked"));
             save();
             toolbarRefresh();
-            toast("info", `Message delete options ${delSettings().enabled ? "enabled" : "disabled"}`);
+            toast("info", `Message delete options ${delSettings().enabled ? "enabled" : "disabled"}`, "Delete Options");
         });
 
         $("#aki_scene_enabled").prop("checked", getSettings().enabled).on("input", function () {
@@ -1256,21 +1283,21 @@ jQuery(async () => {
                 closeOverlay("#sn_edit_overlay");
             }
             refreshUI();
-            toast("info", `Scene notes ${getSettings().enabled ? "enabled" : "disabled"}`);
+            toast("info", `Scene notes ${getSettings().enabled ? "enabled" : "disabled"}`, "Scene Notes");
         });
 
         $("#aki_copy_enabled").prop("checked", copyEnabled()).on("input", function () {
             copySettings().enabled = Boolean($(this).prop("checked"));
             save();
             toolbarRefresh();
-            toast("info", `Copy message ${copySettings().enabled ? "enabled" : "disabled"}`);
+            toast("info", `Copy message ${copySettings().enabled ? "enabled" : "disabled"}`, "Copy Message");
         });
 
         $("#aki_folders_enabled").prop("checked", fldEnabled()).on("input", function () {
             fldSettings().enabled = Boolean($(this).prop("checked"));
             save();
             fldRefresh();
-            toast("info", `Character folders ${fldSettings().enabled ? "enabled" : "disabled"}`);
+            toast("info", `Character folders ${fldSettings().enabled ? "enabled" : "disabled"}`, "Folders");
         });
 
         $("#aki_folders_hide").prop("checked", !!fldSettings().hideInList).on("input", function () {
