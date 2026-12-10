@@ -447,3 +447,54 @@ body.aki-hide-foldered #rm_print_characters_block .character_select.aki-in-folde
     text-align: center;
 }
 #mdo_btn_after { border-color: var(--aki-danger); }
+
+/* ---------- Enlarge avatar (floating picture) ---------- */
+body.aki-avatar-zoom #chat .mes .avatar img { cursor: zoom-in; }
+
+.aki-zoom {
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: 5000;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    border-radius: 12px;
+    background: #000;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+    cursor: grab;
+    opacity: 0;
+    transition: opacity 0.15s ease;
+}
+.aki-zoom.aki-zoom-on { opacity: 1; }
+.aki-zoom:active { cursor: grabbing; }
+
+.aki-zoom-img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: inherit;
+    pointer-events: none;
+    -webkit-user-drag: none;
+}
+
+.aki-zoom-x {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    background: rgba(12, 12, 14, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    cursor: pointer;
+    touch-action: manipulation;
+}
