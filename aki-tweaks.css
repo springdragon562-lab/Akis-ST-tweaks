@@ -456,14 +456,16 @@ body.aki-avatar-zoom #chat .mes .avatar img { cursor: zoom-in; }
     left: 0;
     top: 0;
     z-index: 5000;
+    transform-origin: 50% 50%;
+    will-change: transform;           /* own GPU layer: moving it doesn't repaint the page */
+    backface-visibility: hidden;
     touch-action: none;
     -webkit-user-select: none;
     user-select: none;
     -webkit-touch-callout: none;
     border-radius: 12px;
     background: #000;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+    border: 1px solid rgba(255, 255, 255, 0.14);
     cursor: grab;
     opacity: 0;
     transition: opacity 0.15s ease;
@@ -488,7 +490,7 @@ body.aki-avatar-zoom #chat .mes .avatar img { cursor: zoom-in; }
     width: 30px;
     height: 30px;
     border-radius: 50%;
-    background: rgba(12, 12, 14, 0.72);
+    background: rgba(12, 12, 14, 0.78);
     border: 1px solid rgba(255, 255, 255, 0.15);
     color: #fff;
     display: flex;
