@@ -4,6 +4,7 @@
  *  2. Message Delete Options: trash icon in each message toolbar
  *  3. Copy Message: copy icon beside the trash icon (with / without markdown)
  *  4. Character Folders: folder button beside the character search icon
+ *  5. Enlarge Avatar: tap a chat avatar to float it, drag / pinch / rotate / close
  * Each feature can be switched on/off in Extensions → Aki's ST Tweaks.
  */
 import { extension_settings, getContext } from "../../../extensions.js";
@@ -31,6 +32,7 @@ function initSettings() {
 
     root.deleteOptions = Object.assign({ enabled: true }, root.deleteOptions || {});
     root.copyOptions = Object.assign({ enabled: true }, root.copyOptions || {});
+    root.avatarZoom = Object.assign({ enabled: true, cx: null, cy: null, w: null, rot: 0 }, root.avatarZoom || {});
     root.folders = Object.assign({ enabled: true, hideInList: false, list: [] }, root.folders || {});
     if (!Array.isArray(root.folders.list)) root.folders.list = [];
     root.sceneNotes = root.sceneNotes || {};
@@ -1247,6 +1249,294 @@ function initFolders() {
     fldRefresh();
 }
 
+/* ================================================================== */
+/* FEATURE 5: Enlarge avatar (floating, draggable, resizable image)    */
+/* ================================================================== */
+
+const zoomSettings = () => extension_settings[extensionName].avatarZoom;
+const zoomEnabled = () => zoomSettings().enabled !== false;
+
+const zs = {
+    el: null,
+    img: null,
+    cx: 0, cy: 0,        // centre of the image on screen
+    w: 300,              // width in px (height follows the image ratio)
+    rot: 0,              // rotation in radians
+    ratio: 1,            // height / width of the loaded image
+    placed: false,
+    pointers: new Map(),
+    gesture: null,
+    tap: null,
+    lastTap: 0,
+};
+
+const zClampNum = (v, min, max) => Math.min(max, Math.max(min, v));
+
+// Thumbnails are small. Ask the server for the full-size picture instead.
+function zFullUrl(src) {
+    try {
+        const u = new URL(src, location.href);
+        if (/\/thumbnail$/.test(u.pathname)) {
+            const type = u.searchParams.get("type");
+            const file = u.searchParams.get("file");
+            const base = u.origin + u.pathname.replace(/thumbnail$/, "");
+            if (file && type === "avatar") return `${base}characters/${encodeURIComponent(file)}`;
+            if (file && type === "persona") return `${base}User%20Avatars/${encodeURIComponent(file)}`;
+        }
+    } catch (e) { /* use the original src */ }
+    return src;
+}
+
+function zApply() {
+    const el = zs.el;
+    if (!el) return;
+    const h = zs.w * zs.ratio;
+    el.style.width = `${zs.w}px`;
+    el.style.height = `${h}px`;
+    el.style.left = `${zs.cx - zs.w / 2}px`;
+    el.style.top = `${zs.cy - h / 2}px`;
+    el.style.transform = `rotate(${zs.rot}rad)`;
+}
+
+function zLimit() {
+    const big = Math.max(window.innerWidth, window.innerHeight) * 3;
+    zs.w = zClampNum(zs.w, 70, big);
+    // keep the centre on screen so the picture can always be grabbed
+    zs.cx = zClampNum(zs.cx, 0, window.innerWidth);
+    zs.cy = zClampNum(zs.cy, 0, window.innerHeight);
+}
+
+function zDefaultPlace() {
+    const maxW = Math.min(window.innerWidth * 0.78, 460);
+    const maxH = window.innerHeight * 0.6;
+    let w = maxW;
+    if (w * zs.ratio > maxH) w = maxH / zs.ratio;
+    zs.w = Math.max(120, w);
+    zs.rot = 0;
+    zs.cx = window.innerWidth / 2;
+    zs.cy = window.innerHeight * 0.4;
+}
+
+function zSave() {
+    const z = zoomSettings();
+    z.cx = Math.round(zs.cx);
+    z.cy = Math.round(zs.cy);
+    z.w = Math.round(zs.w);
+    z.rot = Number(zs.rot.toFixed(4));
+    save();
+}
+
+function zReset() {
+    zDefaultPlace();
+    zLimit();
+    zApply();
+    zSave();
+}
+
+function zClose() {
+    if (zs.el) zs.el.remove();
+    zs.el = null;
+    zs.img = null;
+    zs.placed = false;
+    zs.pointers.clear();
+    zs.gesture = null;
+    zs.tap = null;
+}
+
+/* ---------- Gestures: 1 finger drags, 2 fingers resize + rotate ---------- */
+
+function zBeginGesture() {
+    const pts = Array.from(zs.pointers.values());
+    if (pts.length >= 2) {
+        const [a, b] = pts;
+        zs.gesture = {
+            type: "pinch",
+            dist: Math.hypot(b.x - a.x, b.y - a.y) || 1,
+            ang: Math.atan2(b.y - a.y, b.x - a.x),
+            mx: (a.x + b.x) / 2,
+            my: (a.y + b.y) / 2,
+            w: zs.w, rot: zs.rot, cx: zs.cx, cy: zs.cy,
+        };
+    } else if (pts.length === 1) {
+        zs.gesture = { type: "drag", x: pts[0].x, y: pts[0].y, cx: zs.cx, cy: zs.cy };
+    } else {
+        zs.gesture = null;
+    }
+}
+
+function zMoveGesture() {
+    const g = zs.gesture;
+    if (!g) return;
+    const pts = Array.from(zs.pointers.values());
+
+    if (g.type === "pinch" && pts.length >= 2) {
+        const [a, b] = pts;
+        const dist = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+        const ang = Math.atan2(b.y - a.y, b.x - a.x);
+        zs.w = g.w * (dist / g.dist);
+        zs.rot = g.rot + (ang - g.ang);
+        zs.cx = g.cx + ((a.x + b.x) / 2 - g.mx);
+        zs.cy = g.cy + ((a.y + b.y) / 2 - g.my);
+    } else if (g.type === "drag" && pts.length === 1) {
+        zs.cx = g.cx + (pts[0].x - g.x);
+        zs.cy = g.cy + (pts[0].y - g.y);
+    }
+    zLimit();
+    zApply();
+}
+
+function zBindGestures(el) {
+    el.addEventListener("pointerdown", e => {
+        if (e.target.closest(".aki-zoom-x")) return;
+        e.preventDefault();
+        try { el.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+        zs.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        zs.tap = zs.pointers.size === 1 ? { x: e.clientX, y: e.clientY, t: Date.now() } : null;
+        zBeginGesture();
+    });
+
+    el.addEventListener("pointermove", e => {
+        if (!zs.pointers.has(e.pointerId)) return;
+        zs.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (zs.tap && Math.hypot(e.clientX - zs.tap.x, e.clientY - zs.tap.y) > 8) zs.tap = null;
+        zMoveGesture();
+    });
+
+    const end = e => {
+        if (!zs.pointers.has(e.pointerId)) return;
+        const wasSingle = zs.pointers.size === 1;
+        zs.pointers.delete(e.pointerId);
+
+        // Double-tap resets size, rotation and position
+        if (wasSingle && e.type === "pointerup" && zs.tap && Date.now() - zs.tap.t < 350) {
+            const now = Date.now();
+            if (now - zs.lastTap < 350) {
+                zs.lastTap = 0;
+                zReset();
+            } else {
+                zs.lastTap = now;
+            }
+        }
+        zs.tap = null;
+
+        zBeginGesture();
+        if (zs.pointers.size === 0) zSave();
+    };
+    el.addEventListener("pointerup", end);
+    el.addEventListener("pointercancel", end);
+
+    // Desktop: wheel resizes, Shift + wheel rotates
+    el.addEventListener("wheel", e => {
+        e.preventDefault();
+        if (e.shiftKey) zs.rot += -e.deltaY * 0.002;
+        else zs.w *= Math.exp(-e.deltaY * 0.0015);
+        zLimit();
+        zApply();
+        zSave();
+    }, { passive: false });
+}
+
+/* ---------- The floating picture ---------- */
+
+function zEnsureEl() {
+    if (zs.el) return;
+    const el = document.createElement("div");
+    el.id = "aki_zoom";
+    el.className = "aki-zoom";
+
+    const img = document.createElement("img");
+    img.className = "aki-zoom-img";
+    img.draggable = false;
+    img.alt = "";
+
+    const x = document.createElement("div");
+    x.className = "aki-zoom-x";
+    x.title = "Close";
+    x.innerHTML = '<i class="fa-solid fa-xmark"></i>';
+    x.addEventListener("click", e => {
+        e.stopPropagation();
+        zClose();
+    });
+
+    el.append(img, x);
+    document.body.appendChild(el);
+    zs.el = el;
+    zs.img = img;
+    zBindGestures(el);
+}
+
+function zShow(url, fallback) {
+    zEnsureEl();
+    const img = zs.img;
+    let triedFallback = false;
+
+    zs.el.classList.remove("aki-zoom-on");
+
+    img.onload = () => {
+        if (!zs.el) return;
+        zs.ratio = (img.naturalHeight / img.naturalWidth) || 1;
+        if (!zs.placed) {
+            const z = zoomSettings();
+            if (z.w && z.cx != null && z.cy != null) {
+                zs.w = z.w; zs.cx = z.cx; zs.cy = z.cy; zs.rot = z.rot || 0;
+            } else {
+                zDefaultPlace();
+            }
+            zs.placed = true;
+        }
+        zLimit();
+        zApply();
+        zs.el.classList.add("aki-zoom-on");
+    };
+    img.onerror = () => {
+        if (!triedFallback && fallback && fallback !== url) {
+            triedFallback = true;
+            img.src = fallback;
+        } else {
+            toast("error", "Couldn't load this image.", "Avatar Zoom");
+            zClose();
+        }
+    };
+    img.src = url;
+}
+
+// Capture phase, so SillyTavern's own avatar click handlers don't also run
+function zOnClick(e) {
+    if (!zoomEnabled()) return;
+    const t = e.target;
+    if (!(t instanceof Element)) return;
+    const holder = t.closest("#chat .mes .avatar");
+    if (!holder) return;
+    const img = t.tagName === "IMG" ? t : holder.querySelector("img");
+    if (!img || !img.src) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+    zShow(zFullUrl(img.src), img.src);
+}
+
+function zRefresh() {
+    $("body").toggleClass("aki-avatar-zoom", zoomEnabled());
+    if (!zoomEnabled()) zClose();
+}
+
+function initAvatarZoom() {
+    document.addEventListener("click", zOnClick, true);
+
+    window.addEventListener("resize", () => {
+        if (!zs.el) return;
+        zLimit();
+        zApply();
+    });
+
+    document.addEventListener("keydown", e => {
+        if (e.key === "Escape" && zs.el) zClose();
+    });
+
+    zRefresh();
+}
+
 /* ------------------------------------------------------------------ */
 /* Init                                                                */
 /* ------------------------------------------------------------------ */
@@ -1305,6 +1595,13 @@ jQuery(async () => {
             save();
             fldMarkList();
         });
+
+        $("#aki_zoom_enabled").prop("checked", zoomEnabled()).on("input", function () {
+            zoomSettings().enabled = Boolean($(this).prop("checked"));
+            save();
+            zRefresh();
+            toast("info", `Enlarge avatar ${zoomSettings().enabled ? "enabled" : "disabled"}`, "Avatar Zoom");
+        });
     } catch (error) {
         console.warn(`[${extensionName}] Could not load settings.html:`, error);
     }
@@ -1329,6 +1626,13 @@ jQuery(async () => {
         console.log(`[${extensionName}] ✅ Character folders ready`);
     } catch (error) {
         console.error(`[${extensionName}] ❌ Character folders failed:`, error);
+    }
+
+    try {
+        initAvatarZoom();
+        console.log(`[${extensionName}] ✅ Avatar zoom ready`);
+    } catch (error) {
+        console.error(`[${extensionName}] ❌ Avatar zoom failed:`, error);
     }
 
     try {
