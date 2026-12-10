@@ -1252,22 +1252,39 @@ function initFolders() {
 /* ================================================================== */
 /* FEATURE 5: Enlarge avatar (floating, draggable, resizable image)    */
 /* ================================================================== */
+/* Performance notes:
+ *  - While you touch it, only `transform` changes (GPU only, no layout / repaint),
+ *    applied once per animation frame.
+ *  - The size is "committed" (real width/height) when the gesture ends, so it stays sharp.
+ *  - Huge images are shrunk once on open so the phone isn't pushing a 4000px texture around.
+ *  - Position is stored in localStorage, so no settings file is written to the server.
+ */
 
 const zoomSettings = () => extension_settings[extensionName].avatarZoom;
 const zoomEnabled = () => zoomSettings().enabled !== false;
+
+const ZOOM_KEY = `${extensionName}:avatar-zoom`;
+const ZOOM_MAX_TEXTURE = 2048;   // longest side of the picture we keep in memory
 
 const zs = {
     el: null,
     img: null,
     cx: 0, cy: 0,        // centre of the image on screen
-    w: 300,              // width in px (height follows the image ratio)
+    w: 300,              // current width in px (height follows the image ratio)
     rot: 0,              // rotation in radians
     ratio: 1,            // height / width of the loaded image
+    baseW: 0,            // width the element is really laid out at
+    sizedW: 0,
+    sizedRatio: 0,
     placed: false,
     pointers: new Map(),
     gesture: null,
     tap: null,
     lastTap: 0,
+    raf: 0,
+    wheelTimer: 0,
+    token: 0,
+    blobUrl: null,
 };
 
 const zClampNum = (v, min, max) => Math.min(max, Math.max(min, v));
@@ -1287,15 +1304,34 @@ function zFullUrl(src) {
     return src;
 }
 
-function zApply() {
+/* ---------- Drawing ---------- */
+
+// commit = true: also set the real width/height (crisp). Otherwise transform only (fast).
+function zApply(commit) {
     const el = zs.el;
     if (!el) return;
-    const h = zs.w * zs.ratio;
-    el.style.width = `${zs.w}px`;
-    el.style.height = `${h}px`;
-    el.style.left = `${zs.cx - zs.w / 2}px`;
-    el.style.top = `${zs.cy - h / 2}px`;
-    el.style.transform = `rotate(${zs.rot}rad)`;
+
+    if (commit || !zs.baseW) zs.baseW = zs.w;
+    const baseH = zs.baseW * zs.ratio;
+
+    if (zs.sizedW !== zs.baseW || zs.sizedRatio !== zs.ratio) {
+        el.style.width = `${zs.baseW}px`;
+        el.style.height = `${baseH}px`;
+        zs.sizedW = zs.baseW;
+        zs.sizedRatio = zs.ratio;
+    }
+
+    const s = zs.w / zs.baseW;
+    el.style.transform =
+        `translate3d(${zs.cx - zs.baseW / 2}px, ${zs.cy - baseH / 2}px, 0) rotate(${zs.rot}rad) scale(${s})`;
+}
+
+function zSchedule() {
+    if (zs.raf) return;
+    zs.raf = requestAnimationFrame(() => {
+        zs.raf = 0;
+        zApply(false);
+    });
 }
 
 function zLimit() {
@@ -1317,27 +1353,51 @@ function zDefaultPlace() {
     zs.cy = window.innerHeight * 0.4;
 }
 
+/* ---------- Remember position (browser only, no server write) ---------- */
+
 function zSave() {
-    const z = zoomSettings();
-    z.cx = Math.round(zs.cx);
-    z.cy = Math.round(zs.cy);
-    z.w = Math.round(zs.w);
-    z.rot = Number(zs.rot.toFixed(4));
-    save();
+    try {
+        localStorage.setItem(ZOOM_KEY, JSON.stringify({
+            cx: Math.round(zs.cx),
+            cy: Math.round(zs.cy),
+            w: Math.round(zs.w),
+            rot: Number(zs.rot.toFixed(4)),
+        }));
+    } catch (e) { /* storage unavailable, ignore */ }
+}
+
+function zLoadSaved() {
+    try {
+        const v = JSON.parse(localStorage.getItem(ZOOM_KEY) || "null");
+        if (v && v.w > 0 && Number.isFinite(v.cx) && Number.isFinite(v.cy)) return v;
+    } catch (e) { /* ignore */ }
+    return null;
+}
+
+function zCommit() {
+    zLimit();
+    zApply(true);
+    zSave();
 }
 
 function zReset() {
     zDefaultPlace();
-    zLimit();
-    zApply();
-    zSave();
+    zCommit();
 }
 
 function zClose() {
+    zs.token++;                       // cancels any image that is still loading
+    if (zs.raf) cancelAnimationFrame(zs.raf);
+    zs.raf = 0;
     if (zs.el) zs.el.remove();
+    if (zs.blobUrl) URL.revokeObjectURL(zs.blobUrl);
+    zs.blobUrl = null;
     zs.el = null;
     zs.img = null;
     zs.placed = false;
+    zs.baseW = 0;
+    zs.sizedW = 0;
+    zs.sizedRatio = 0;
     zs.pointers.clear();
     zs.gesture = null;
     zs.tap = null;
@@ -1382,7 +1442,7 @@ function zMoveGesture() {
         zs.cy = g.cy + (pts[0].y - g.y);
     }
     zLimit();
-    zApply();
+    zSchedule();   // one paint per frame, however many touch events arrive
 }
 
 function zBindGestures(el) {
@@ -1408,11 +1468,13 @@ function zBindGestures(el) {
         zs.pointers.delete(e.pointerId);
 
         // Double-tap resets size, rotation and position
+        let didReset = false;
         if (wasSingle && e.type === "pointerup" && zs.tap && Date.now() - zs.tap.t < 350) {
             const now = Date.now();
             if (now - zs.lastTap < 350) {
                 zs.lastTap = 0;
                 zReset();
+                didReset = true;
             } else {
                 zs.lastTap = now;
             }
@@ -1420,7 +1482,7 @@ function zBindGestures(el) {
         zs.tap = null;
 
         zBeginGesture();
-        if (zs.pointers.size === 0) zSave();
+        if (zs.pointers.size === 0 && !didReset) zCommit();   // crisp size + remember spot
     };
     el.addEventListener("pointerup", end);
     el.addEventListener("pointercancel", end);
@@ -1431,8 +1493,9 @@ function zBindGestures(el) {
         if (e.shiftKey) zs.rot += -e.deltaY * 0.002;
         else zs.w *= Math.exp(-e.deltaY * 0.0015);
         zLimit();
-        zApply();
-        zSave();
+        zSchedule();
+        clearTimeout(zs.wheelTimer);
+        zs.wheelTimer = setTimeout(zCommit, 200);
     }, { passive: false });
 }
 
@@ -1447,6 +1510,7 @@ function zEnsureEl() {
     const img = document.createElement("img");
     img.className = "aki-zoom-img";
     img.draggable = false;
+    img.decoding = "async";
     img.alt = "";
 
     const x = document.createElement("div");
@@ -1465,39 +1529,89 @@ function zEnsureEl() {
     zBindGestures(el);
 }
 
-function zShow(url, fallback) {
-    zEnsureEl();
-    const img = zs.img;
-    let triedFallback = false;
+// Loads the picture, shrinking it first if it's huge (keeps the GPU texture small)
+function zLoadScaled(url) {
+    return new Promise((resolve, reject) => {
+        const pre = new Image();
+        pre.decoding = "async";
+        pre.onerror = () => reject(new Error("image failed to load"));
+        pre.onload = () => {
+            const nw = pre.naturalWidth || 1;
+            const nh = pre.naturalHeight || 1;
+            const ratio = nh / nw;
+            const longest = Math.max(nw, nh);
 
+            if (longest <= ZOOM_MAX_TEXTURE) {
+                resolve({ src: url, ratio, blobUrl: null });
+                return;
+            }
+            try {
+                const k = ZOOM_MAX_TEXTURE / longest;
+                const c = document.createElement("canvas");
+                c.width = Math.max(1, Math.round(nw * k));
+                c.height = Math.max(1, Math.round(nh * k));
+                c.getContext("2d").drawImage(pre, 0, 0, c.width, c.height);
+                c.toBlob(blob => {
+                    if (!blob) {
+                        resolve({ src: url, ratio, blobUrl: null });
+                        return;
+                    }
+                    const blobUrl = URL.createObjectURL(blob);
+                    resolve({ src: blobUrl, ratio, blobUrl });
+                }, "image/webp", 0.92);
+            } catch (e) {
+                resolve({ src: url, ratio, blobUrl: null });
+            }
+        };
+        pre.src = url;
+    });
+}
+
+async function zShow(url, fallback) {
+    zEnsureEl();
+    const token = ++zs.token;
     zs.el.classList.remove("aki-zoom-on");
 
-    img.onload = () => {
-        if (!zs.el) return;
-        zs.ratio = (img.naturalHeight / img.naturalWidth) || 1;
+    let result = null;
+    try {
+        result = await zLoadScaled(url);
+    } catch (e) {
+        if (fallback && fallback !== url) {
+            try { result = await zLoadScaled(fallback); } catch (e2) { /* handled below */ }
+        }
+    }
+
+    if (token !== zs.token || !zs.el) {
+        // closed or replaced while loading
+        if (result && result.blobUrl) URL.revokeObjectURL(result.blobUrl);
+        return;
+    }
+    if (!result) {
+        toast("error", "Couldn't load this image.", "Avatar Zoom");
+        zClose();
+        return;
+    }
+
+    if (zs.blobUrl) URL.revokeObjectURL(zs.blobUrl);
+    zs.blobUrl = result.blobUrl;
+    zs.ratio = result.ratio || 1;
+
+    zs.img.onload = () => {
+        if (token !== zs.token || !zs.el) return;
         if (!zs.placed) {
-            const z = zoomSettings();
-            if (z.w && z.cx != null && z.cy != null) {
-                zs.w = z.w; zs.cx = z.cx; zs.cy = z.cy; zs.rot = z.rot || 0;
+            const saved = zLoadSaved();
+            if (saved) {
+                zs.w = saved.w; zs.cx = saved.cx; zs.cy = saved.cy; zs.rot = saved.rot || 0;
             } else {
                 zDefaultPlace();
             }
             zs.placed = true;
         }
         zLimit();
-        zApply();
+        zApply(true);
         zs.el.classList.add("aki-zoom-on");
     };
-    img.onerror = () => {
-        if (!triedFallback && fallback && fallback !== url) {
-            triedFallback = true;
-            img.src = fallback;
-        } else {
-            toast("error", "Couldn't load this image.", "Avatar Zoom");
-            zClose();
-        }
-    };
-    img.src = url;
+    zs.img.src = result.src;
 }
 
 // Capture phase, so SillyTavern's own avatar click handlers don't also run
@@ -1527,7 +1641,7 @@ function initAvatarZoom() {
     window.addEventListener("resize", () => {
         if (!zs.el) return;
         zLimit();
-        zApply();
+        zApply(true);
     });
 
     document.addEventListener("keydown", e => {
