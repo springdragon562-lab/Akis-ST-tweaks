@@ -575,6 +575,61 @@ async function delThisAndAfter(mesId) {
     }
 }
 
+// Deletes only the swipe (reroll) that is currently showing on a message
+async function delSwipeOnly(mesId) {
+    const title = "Delete Options";
+    try {
+        const ctx = getContext();
+        const msg = ctx.chat[mesId];
+        if (!msg || !Array.isArray(msg.swipes) || msg.swipes.length <= 1) {
+            toast("warning", "This message only has one swipe.", title);
+            return;
+        }
+
+        const total = msg.swipes.length;
+        const idx = Number.isInteger(msg.swipe_id) ? msg.swipe_id : 0;
+        const isLast = mesId === ctx.chat.length - 1;
+
+        // Newer SillyTavern can do this itself for the last message
+        if (isLast && typeof ST.deleteSwipe === "function") {
+            const result = await ST.deleteSwipe();
+            if (result === null) return;   // ST already told you why
+            toast("success", `Swipe ${idx + 1} deleted (${total - 1} left)`, title);
+            return;
+        }
+
+        // Manual route (works on any message)
+        msg.swipes.splice(idx, 1);
+        if (Array.isArray(msg.swipe_info)) msg.swipe_info.splice(idx, 1);
+
+        const next = Math.min(idx, msg.swipes.length - 1);
+        msg.swipe_id = next;
+        msg.mes = msg.swipes[next];
+
+        const info = Array.isArray(msg.swipe_info) ? msg.swipe_info[next] : null;
+        if (info) {
+            if (info.send_date !== undefined) msg.send_date = info.send_date;
+            if (info.gen_started !== undefined) msg.gen_started = info.gen_started;
+            if (info.gen_finished !== undefined) msg.gen_finished = info.gen_finished;
+            if (info.extra !== undefined) msg.extra = JSON.parse(JSON.stringify(info.extra));
+        }
+
+        const saveChat = ctx.saveChat || ST.saveChatConditional || ST.saveChat;
+        if (typeof saveChat === "function") await saveChat();
+
+        const reload = ctx.reloadCurrentChat || ST.reloadCurrentChat;
+        if (typeof reload === "function") {
+            await reload();
+            toast("success", `Swipe ${idx + 1} deleted (${total - 1} left)`, title);
+        } else {
+            toast("info", "Swipe deleted and saved. Reload the chat to see it.", title);
+        }
+    } catch (error) {
+        console.error(`[${extensionName}] Delete swipe failed:`, error);
+        toast("error", "Delete swipe failed. Check console.", title);
+    }
+}
+
 function delCloseModal() {
     $("#mdo_overlay").remove();
 }
@@ -583,6 +638,14 @@ function delShowModal(mesId) {
     delCloseModal();
     const countFromHere = getContext().chat.length - mesId;
 
+    // Only offer "Delete this swipe" when there is more than one swipe to choose from
+    const msg = getContext().chat[mesId];
+    const swipeCount = Array.isArray(msg?.swipes) ? msg.swipes.length : 0;
+    const swipeNow = (Number.isInteger(msg?.swipe_id) ? msg.swipe_id : 0) + 1;
+    const swipeButton = swipeCount > 1
+        ? `<div id="mdo_btn_swipe" class="menu_button">Delete this swipe (${swipeNow}/${swipeCount})</div>`
+        : "";
+
     const overlay = $(`
         <div id="mdo_overlay">
             <div class="mdo-modal">
@@ -590,6 +653,7 @@ function delShowModal(mesId) {
                 <div class="mdo-buttons">
                     <div id="mdo_btn_one" class="menu_button">Delete this message only</div>
                     <div id="mdo_btn_after" class="menu_button">Delete this and all after it (${countFromHere} total)</div>
+                    ${swipeButton}
                     <div id="mdo_btn_cancel" class="menu_button">Cancel</div>
                 </div>
             </div>
@@ -600,6 +664,7 @@ function delShowModal(mesId) {
     overlay.find("#mdo_btn_cancel").on("click", delCloseModal);
     overlay.find("#mdo_btn_one").on("click", async () => { delCloseModal(); await delOnly(mesId); });
     overlay.find("#mdo_btn_after").on("click", async () => { delCloseModal(); await delThisAndAfter(mesId); });
+    overlay.find("#mdo_btn_swipe").on("click", async () => { delCloseModal(); await delSwipeOnly(mesId); });
 
     $("body").append(overlay);
 }
