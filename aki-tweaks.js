@@ -5,10 +5,12 @@
  *  3. Copy Message: copy icon beside the trash icon (with / without markdown)
  *  4. Character Folders: folder button beside the character search icon
  *  5. Enlarge Avatar: tap a chat avatar to float it, drag / pinch / rotate / close
+ *  6. Aki's Lorebook Manager: "Library" button in World Info (folders, covers, search, sort)
  * Each feature can be switched on/off in Extensions → Aki's ST Tweaks.
  */
 import { extension_settings, getContext } from "../../../extensions.js";
 import * as ST from "../../../../script.js";
+import * as WI from "../../../world-info.js";
 
 const extensionName = "akis-st-tweaks"; // settings key only, the folder name does not matter
 
@@ -33,6 +35,9 @@ function initSettings() {
     root.deleteOptions = Object.assign({ enabled: true }, root.deleteOptions || {});
     root.copyOptions = Object.assign({ enabled: true }, root.copyOptions || {});
     root.avatarZoom = Object.assign({ enabled: true, cx: null, cy: null, w: null, rot: 0 }, root.avatarZoom || {});
+    root.library = Object.assign({ enabled: true, folders: [], assign: {}, sort: "name-asc", perPage: 24 }, root.library || {});
+    if (!Array.isArray(root.library.folders)) root.library.folders = [];
+    if (!root.library.assign || typeof root.library.assign !== "object") root.library.assign = {};
     root.folders = Object.assign({ enabled: true, hideInList: false, list: [] }, root.folders || {});
     if (!Array.isArray(root.folders.list)) root.folders.list = [];
     root.sceneNotes = root.sceneNotes || {};
@@ -1716,6 +1721,1118 @@ function initAvatarZoom() {
     zRefresh();
 }
 
+/* ================================================================== */
+/* FEATURE 6: Aki's Lorebook Manager ("Library" button in World Info)  */
+/* ================================================================== */
+/* Folders / subfolders / covers are stored by this extension.
+ * The lorebooks themselves are read and written through SillyTavern's own
+ * /api/worldinfo endpoints, so nothing about your lorebook files changes
+ * apart from what you ask for (create, rename, duplicate, delete, import, export).
+ */
+
+const libSettings = () => extension_settings[extensionName].library;
+const libEnabled = () => libSettings().enabled !== false;
+
+const LIB_COVER_KEY = `${extensionName}:lorebook-covers`;
+const LIB_SORTS = [
+    ["name-asc", "Name A-Z"],
+    ["name-desc", "Name Z-A"],
+    ["entries-desc", "Most entries"],
+    ["entries-asc", "Fewest entries"],
+];
+const LIB_PER_PAGE = [12, 24, 48, 96];
+
+const lib = {
+    names: [],
+    counts: new Map(),       // lorebook name -> number of entries (null = couldn't read)
+    loading: new Set(),
+    active: new Set(),       // globally active lorebooks
+    covers: {},              // lorebook name -> small data-URL image
+    nav: "all",              // all | none | active | f:<folderId>
+    search: "",
+    page: 1,
+    token: 0,
+    sheetName: null,
+    moveName: null,
+    coverName: null,
+    promptResolve: null,
+    countsForSort: false,
+    buttonNote: false,
+};
+
+/* ---------- Small helpers ---------- */
+
+function libPretty(name) {
+    return String(name).replace(/_{2,}/g, " — ").replace(/_/g, " ").trim() || String(name);
+}
+
+function libCompare(a, b) {
+    return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
+}
+
+function libCountText(name) {
+    const c = lib.counts.get(name);
+    if (c === undefined) return "…";
+    if (c === null) return "? entries";
+    return `${c} ${c === 1 ? "entry" : "entries"}`;
+}
+
+function libCoversLoad() {
+    try { lib.covers = JSON.parse(localStorage.getItem(LIB_COVER_KEY) || "{}") || {}; }
+    catch (e) { lib.covers = {}; }
+}
+
+function libCoversSave() {
+    try {
+        localStorage.setItem(LIB_COVER_KEY, JSON.stringify(lib.covers));
+        return true;
+    } catch (e) {
+        toast("error", "Couldn't save the cover (browser storage is full).", "Library");
+        return false;
+    }
+}
+
+/* ---------- Folders ---------- */
+
+const libFolders = () => libSettings().folders;
+const libFolderById = id => libFolders().find(f => f.id === id);
+
+function libChildren(parentId) {
+    return libFolders()
+        .filter(f => (f.parent || null) === parentId)
+        .sort((a, b) => libCompare(a.name, b.name));
+}
+
+function libDescendants(id) {
+    const out = new Set([id]);
+    const walk = parent => libFolders().forEach(f => {
+        if (f.parent === parent && !out.has(f.id)) {
+            out.add(f.id);
+            walk(f.id);
+        }
+    });
+    walk(id);
+    return out;
+}
+
+function libFolderPath(id) {
+    const parts = [];
+    let f = libFolderById(id);
+    let guard = 0;
+    while (f && guard++ < 25) {
+        parts.unshift(f.name);
+        f = f.parent ? libFolderById(f.parent) : null;
+    }
+    return parts.join(" / ");
+}
+
+function libFolderOf(name) {
+    const id = libSettings().assign[name];
+    return id && libFolderById(id) ? id : null;
+}
+
+function libFolderLabel(name) {
+    const id = libFolderOf(name);
+    return id ? libFolderPath(id) : "No Folder";
+}
+
+function libFlatFolders() {
+    const out = [];
+    const walk = (parent, depth) => libChildren(parent).forEach(f => {
+        out.push({ folder: f, depth });
+        walk(f.id, depth + 1);
+    });
+    walk(null, 0);
+    return out;
+}
+
+function libAssign(name, folderId) {
+    const a = libSettings().assign;
+    if (folderId) a[name] = folderId;
+    else delete a[name];
+    save();
+}
+
+/* ---------- Filtering + sorting ---------- */
+
+function libFiltered(sort) {
+    const q = lib.search.trim().toLowerCase();
+    let list = lib.names.slice();
+
+    if (lib.nav === "none") {
+        list = list.filter(n => !libFolderOf(n));
+    } else if (lib.nav === "active") {
+        list = list.filter(n => lib.active.has(n));
+    } else if (lib.nav.startsWith("f:")) {
+        const ids = libDescendants(lib.nav.slice(2));
+        list = list.filter(n => ids.has(libFolderOf(n)));
+    }
+
+    if (q) {
+        list = list.filter(n =>
+            n.toLowerCase().includes(q) ||
+            libPretty(n).toLowerCase().includes(q) ||
+            libFolderLabel(n).toLowerCase().includes(q)
+        );
+    }
+
+    const count = n => (typeof lib.counts.get(n) === "number" ? lib.counts.get(n) : -1);
+    list.sort((a, b) => {
+        if (sort === "name-desc") return libCompare(b, a);
+        if (sort === "entries-desc") return count(b) - count(a) || libCompare(a, b);
+        if (sort === "entries-asc") return count(a) - count(b) || libCompare(a, b);
+        return libCompare(a, b);
+    });
+    return list;
+}
+
+function libNavTitle() {
+    if (lib.nav === "none") return "No Folder";
+    if (lib.nav === "active") return "Active lorebooks";
+    if (lib.nav.startsWith("f:")) return libFolderPath(lib.nav.slice(2)) || "Folder";
+    return "All lorebooks";
+}
+
+/* ---------- Talking to SillyTavern ---------- */
+
+async function libApi(path, body) {
+    const headers = typeof ST.getRequestHeaders === "function"
+        ? ST.getRequestHeaders()
+        : { "Content-Type": "application/json" };
+    const res = await fetch(path, { method: "POST", headers, body: JSON.stringify(body || {}) });
+    if (!res.ok) throw new Error(`${path} failed (${res.status})`);
+    return res;
+}
+
+async function libFetchNames() {
+    try {
+        const res = await libApi("/api/settings/get", {});
+        const json = await res.json();
+        if (Array.isArray(json.world_names)) return json.world_names.slice();
+    } catch (e) {
+        console.warn(`[${extensionName}] Couldn't read lorebook list from the server:`, e);
+    }
+    // Fallback: SillyTavern's own dropdown
+    const out = [];
+    $("#world_editor_select option").each(function () {
+        const v = $(this).val();
+        const t = $(this).text().trim();
+        if (v !== "" && t && !t.startsWith("---")) out.push(t);
+    });
+    return out;
+}
+
+async function libUpdateStList() {
+    try {
+        if (typeof WI.updateWorldInfoList === "function") await WI.updateWorldInfoList();
+    } catch (e) {
+        console.warn(`[${extensionName}] updateWorldInfoList failed:`, e);
+    }
+}
+
+function libReadActive() {
+    const s = new Set();
+    $("#world_info option:selected").each(function () {
+        const t = $(this).text().trim();
+        if (t) s.add(t);
+    });
+    lib.active = s;
+}
+
+function libSetActive(name, on) {
+    const sel = $("#world_info");
+    const opt = sel.find("option").filter(function () { return $(this).text().trim() === name; });
+    if (!opt.length) return false;
+    opt.prop("selected", !!on);
+    sel.trigger("change");
+    libReadActive();
+    return true;
+}
+
+async function libLoadCount(name) {
+    if (lib.counts.has(name) || lib.loading.has(name)) return;
+    lib.loading.add(name);
+    try {
+        const res = await libApi("/api/worldinfo/get", { name });
+        const data = await res.json();
+        const entries = data && data.entries;
+        lib.counts.set(name, entries && typeof entries === "object" ? Object.keys(entries).length : 0);
+    } catch (e) {
+        lib.counts.set(name, null);
+    } finally {
+        lib.loading.delete(name);
+    }
+    $("#lib_grid .lib-card").each(function () {
+        if ($(this).attr("data-name") === name) $(this).find(".lib-card-count").text(libCountText(name));
+    });
+}
+
+async function libLoadCounts(names, limit = 4) {
+    const queue = names.filter(n => !lib.counts.has(n));
+    let i = 0;
+    const worker = async () => {
+        while (i < queue.length) await libLoadCount(queue[i++]);
+    };
+    await Promise.all(Array.from({ length: Math.min(limit, queue.length) }, worker));
+}
+
+/* ---------- Building the screen ---------- */
+
+function libBuildUI() {
+    const sortOpts = LIB_SORTS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("");
+    const perOpts = LIB_PER_PAGE.map(n => `<option value="${n}">${n} / page</option>`).join("");
+
+    const html = `
+    <div id="lib_overlay" class="lib-overlay">
+        <div class="lib-panel">
+            <div class="lib-head">
+                <div class="lib-head-text">
+                    <h2>Library</h2>
+                    <p>Browse, cover and organize lorebooks with folders and subfolders.</p>
+                </div>
+                <div class="lib-head-btns">
+                    <button type="button" class="lib-btn" id="lib_refresh"><i class="fa-solid fa-rotate"></i><span>Refresh</span></button>
+                    <button type="button" class="lib-btn" id="lib_close"><i class="fa-solid fa-xmark"></i><span>Close</span></button>
+                </div>
+            </div>
+
+            <div class="lib-tools">
+                <div class="lib-search">
+                    <i class="fa-solid fa-magnifying-glass"></i>
+                    <input type="text" id="lib_search" placeholder="Search lorebooks or folders" autocomplete="off" />
+                </div>
+                <div class="lib-selects">
+                    <select id="lib_sort">${sortOpts}</select>
+                    <select id="lib_per">${perOpts}</select>
+                </div>
+                <div class="lib-actions">
+                    <button type="button" class="lib-btn" id="lib_new_book"><i class="fa-solid fa-book-medical"></i><span>New Lorebook</span></button>
+                    <button type="button" class="lib-btn" id="lib_import"><i class="fa-solid fa-file-import"></i><span>Import</span></button>
+                    <button type="button" class="lib-btn" id="lib_new_folder"><i class="fa-solid fa-folder-plus"></i><span>New Folder</span></button>
+                    <button type="button" class="lib-btn" id="lib_subfolder"><i class="fa-solid fa-sitemap"></i><span>Subfolder</span></button>
+                </div>
+            </div>
+
+            <div class="lib-body">
+                <aside class="lib-side">
+                    <div class="lib-side-head">
+                        <h3>Folders</h3>
+                        <p>Drag lorebooks here, or tap the folder badge on a card.</p>
+                    </div>
+                    <div class="lib-nav" id="lib_nav"></div>
+                </aside>
+
+                <section class="lib-main">
+                    <div class="lib-main-head">
+                        <div class="lib-main-title">
+                            <span id="lib_title">All lorebooks</span>
+                            <span id="lib_folder_btns" class="lib-folder-btns sn-hidden">
+                                <button type="button" class="lib-mini" id="lib_folder_rename"><i class="fa-solid fa-pen"></i><span>Rename</span></button>
+                                <button type="button" class="lib-mini" id="lib_folder_delete"><i class="fa-solid fa-trash"></i><span>Delete</span></button>
+                            </span>
+                        </div>
+                        <div class="lib-pager">
+                            <span id="lib_count" class="lib-count"></span>
+                            <button type="button" class="lib-mini lib-icon" id="lib_prev" title="Previous page"><i class="fa-solid fa-chevron-left"></i></button>
+                            <span id="lib_page" class="lib-page"></span>
+                            <button type="button" class="lib-mini lib-icon" id="lib_next" title="Next page"><i class="fa-solid fa-chevron-right"></i></button>
+                        </div>
+                    </div>
+                    <div class="lib-scroll"><div class="lib-grid" id="lib_grid"></div></div>
+                </section>
+            </div>
+
+            <input type="file" id="lib_import_file" accept=".json,.png" multiple hidden />
+            <input type="file" id="lib_cover_file" accept="image/*" hidden />
+        </div>
+    </div>
+
+    <div id="lib_sheet_overlay" class="sn-overlay sn-overlay-2">
+        <div class="sn-sheet">
+            <div class="sn-handle" id="lib_sheet_handle"></div>
+            <div class="sn-head"><h2 id="lib_sheet_title">Lorebook</h2></div>
+            <p class="sn-sub" id="lib_sheet_sub"></p>
+            <div class="sn-tpl-box"><div class="sn-tpl-list" id="lib_sheet_list"></div></div>
+            <button type="button" class="sn-btn sn-big" id="lib_sheet_close" style="margin-top:16px">Close</button>
+        </div>
+    </div>
+
+    <div id="lib_move_overlay" class="sn-overlay sn-overlay-3">
+        <div class="sn-sheet">
+            <div class="sn-handle" id="lib_move_handle"></div>
+            <div class="sn-head"><h2>Move to folder</h2></div>
+            <p class="sn-sub" id="lib_move_sub"></p>
+            <div class="sn-tpl-box"><div class="sn-tpl-list" id="lib_move_list"></div></div>
+            <button type="button" class="sn-btn sn-big" id="lib_move_close" style="margin-top:16px">Cancel</button>
+        </div>
+    </div>
+
+    <div id="lib_prompt_overlay" class="sn-overlay sn-overlay-3">
+        <div class="sn-sheet">
+            <div class="sn-handle" id="lib_prompt_handle"></div>
+            <div class="sn-head"><h2 id="lib_prompt_title">Name</h2></div>
+            <div style="height:12px"></div>
+            <input type="text" id="lib_prompt_input" class="sn-input" maxlength="80" autocomplete="off" />
+            <div class="sn-footer-btns" style="margin-top:16px">
+                <button type="button" class="sn-btn sn-big sn-use" id="lib_prompt_ok">Save</button>
+                <button type="button" class="sn-btn sn-big" id="lib_prompt_cancel">Cancel</button>
+            </div>
+        </div>
+    </div>`;
+    $("body").append(html);
+
+    // Same trick as the folder sheets: keep taps from reaching SillyTavern's "click outside" handlers
+    $("#lib_overlay, #lib_sheet_overlay, #lib_move_overlay, #lib_prompt_overlay").on(
+        "click mousedown mouseup pointerdown pointerup",
+        e => e.stopPropagation()
+    );
+}
+
+function libRenderNav() {
+    const total = lib.names.length;
+    const none = lib.names.filter(n => !libFolderOf(n)).length;
+    const act = lib.names.filter(n => lib.active.has(n)).length;
+    const box = $("#lib_nav").empty();
+
+    const add = (key, icon, label, count, depth = 0) => {
+        const item = $("<div class='lib-nav-item'>")
+            .attr("data-nav", key)
+            .toggleClass("lib-on", lib.nav === key)
+            .css("--depth", depth);
+        item.append($("<i class='fa-solid'>").addClass(icon));
+        item.append($("<span class='lib-nav-label'>").text(label));
+        item.append($("<span class='lib-nav-count'>").text(count));
+        box.append(item);
+    };
+
+    add("all", "fa-layer-group", "All Lorebooks", total);
+    add("none", "fa-book", "No Folder", none);
+    add("active", "fa-bolt", "Active Lorebooks", act);
+
+    libFlatFolders().forEach(({ folder, depth }) => {
+        const ids = libDescendants(folder.id);
+        const n = lib.names.filter(x => ids.has(libFolderOf(x))).length;
+        add(`f:${folder.id}`, depth ? "fa-folder-tree" : "fa-folder", folder.name, n, depth);
+    });
+}
+
+function libCardEl(name) {
+    const active = lib.active.has(name);
+    const card = $("<div class='lib-card' draggable='true'>")
+        .attr("data-name", name)
+        .toggleClass("lib-card-active", active);
+
+    const cover = $("<div class='lib-cover'>");
+    const url = lib.covers[name];
+    if (url) cover.css("background-image", `url("${url}")`).addClass("lib-has-cover");
+    else cover.append("<i class='fa-solid fa-book-atlas lib-cover-ico'></i>");
+
+    cover.append(
+        $("<span class='lib-badge' title='Move to folder'>").append(
+            "<i class='fa-solid fa-folder'></i>",
+            $("<span>").text(libFolderLabel(name))
+        )
+    );
+    if (active) cover.append("<span class='lib-active-chip'><i class='fa-solid fa-bolt'></i> Active</span>");
+
+    const body = $("<div class='lib-card-body'>");
+    body.append(
+        $("<div class='lib-card-top'>").append(
+            $("<div class='lib-card-title'>").attr("title", name).text(libPretty(name)),
+            $("<div class='lib-card-count'>").text(libCountText(name))
+        ),
+        $("<div class='lib-card-file'>").text(`File: ${name}`),
+        $("<div class='lib-card-actions'>").append(
+            $("<button type='button' class='lib-mini lib-q-edit' title='Open in World Info editor'><i class='fa-solid fa-pen-to-square'></i><span>Edit</span></button>"),
+            $("<button type='button' class='lib-mini lib-q-active' title='Activate / deactivate'></button>")
+                .toggleClass("lib-mini-on", active)
+                .html(`<i class="fa-solid fa-bolt"></i><span>${active ? "Active" : "Activate"}</span>`),
+            $("<button type='button' class='lib-mini lib-icon lib-q-more' title='More'><i class='fa-solid fa-ellipsis'></i></button>")
+        )
+    );
+
+    card.append(cover, body);
+    return card;
+}
+
+function libRender() {
+    libRenderNav();
+
+    const s = libSettings();
+    const perPage = LIB_PER_PAGE.includes(Number(s.perPage)) ? Number(s.perPage) : 24;
+    const sort = LIB_SORTS.some(x => x[0] === s.sort) ? s.sort : "name-asc";
+    $("#lib_sort").val(sort);
+    $("#lib_per").val(String(perPage));
+
+    // Entry-count sorts need every count, so fetch them in the background
+    const needsCounts = sort.startsWith("entries") && lib.names.some(n => !lib.counts.has(n));
+    if (needsCounts && !lib.countsForSort) {
+        lib.countsForSort = true;
+        libLoadCounts(lib.names, 4).then(() => {
+            lib.countsForSort = false;
+            libRender();
+        });
+    }
+
+    const all = libFiltered(sort);
+    const pages = Math.max(1, Math.ceil(all.length / perPage));
+    lib.page = Math.min(Math.max(1, lib.page), pages);
+    const slice = all.slice((lib.page - 1) * perPage, lib.page * perPage);
+
+    const isFolder = lib.nav.startsWith("f:");
+    $("#lib_title").text(libNavTitle());
+    $("#lib_folder_btns").toggleClass("sn-hidden", !isFolder);
+    $("#lib_subfolder").toggleClass("lib-btn-off", !isFolder);
+    $("#lib_count").text(needsCounts ? "Counting entries…" : `${slice.length} shown / ${all.length} total`);
+    $("#lib_page").text(`Page ${lib.page} of ${pages}`);
+    $("#lib_prev").prop("disabled", lib.page <= 1);
+    $("#lib_next").prop("disabled", lib.page >= pages);
+
+    const grid = $("#lib_grid").empty();
+    if (!lib.names.length) {
+        grid.append($("<div class='lib-empty'>").text("No lorebooks yet. Tap “New Lorebook” or “Import” to add one."));
+    } else if (!slice.length) {
+        grid.append($("<div class='lib-empty'>").text("Nothing here. Try another folder or clear the search."));
+    } else {
+        slice.forEach(n => grid.append(libCardEl(n)));
+        libLoadCounts(slice);
+    }
+}
+
+async function libReload(keepCounts = true) {
+    const token = ++lib.token;
+    if (!keepCounts) lib.counts.clear();
+    const names = await libFetchNames();
+    if (token !== lib.token) return;
+    lib.names = names;
+    libReadActive();
+    libRender();
+}
+
+/* ---------- Open / close ---------- */
+
+async function libOpen() {
+    if (!libEnabled()) return;
+    libCoversLoad();
+    libReadActive();
+    lib.nav = "all";
+    lib.page = 1;
+    lib.search = "";
+    $("#lib_search").val("");
+    $("#lib_overlay").addClass("lib-open");
+    $("#lib_grid").empty().append($("<div class='lib-empty'>").text("Loading lorebooks…"));
+    libRenderNav();
+    await libReload();
+}
+
+function libClose() {
+    $("#lib_overlay").removeClass("lib-open");
+    closeOverlay("#lib_sheet_overlay");
+    closeOverlay("#lib_move_overlay");
+    closeOverlay("#lib_prompt_overlay");
+}
+
+/* ---------- Name prompt ---------- */
+
+function libPrompt(title, value = "", okLabel = "Save") {
+    return new Promise(resolve => {
+        if (lib.promptResolve) lib.promptResolve(null);
+        lib.promptResolve = resolve;
+        $("#lib_prompt_title").text(title);
+        $("#lib_prompt_input").val(value);
+        $("#lib_prompt_ok").text(okLabel);
+        openOverlay("#lib_prompt_overlay");
+        setTimeout(() => $("#lib_prompt_input").trigger("focus").trigger("select"), 80);
+    });
+}
+
+function libPromptDone(value) {
+    closeOverlay("#lib_prompt_overlay");
+    const r = lib.promptResolve;
+    lib.promptResolve = null;
+    if (r) r(value);
+}
+
+/* ---------- Lorebook actions ---------- */
+
+async function libOpenInEditor(name) {
+    const find = () => $("#world_editor_select option").filter(function () { return $(this).text().trim() === name; });
+    let opt = find();
+    if (!opt.length) {
+        await libUpdateStList();
+        opt = find();
+    }
+    if (!opt.length) {
+        toast("error", "Couldn't find it in SillyTavern's lorebook list. Try Refresh.", "Library");
+        return;
+    }
+    $("#world_editor_select").val(opt.val()).trigger("change");
+    libClose();
+
+    // If we were opened from the ☰ menu, the World Info panel may be closed
+    const panel = $("#WorldInfo");
+    if (panel.length && !panel.is(":visible")) $("#WIDrawerIcon").trigger("click");
+}
+
+function libToggleActive(name) {
+    const on = !lib.active.has(name);
+    if (!libSetActive(name, on)) {
+        toast("error", "Couldn't change it. SillyTavern's lorebook list doesn't have it yet. Try Refresh.", "Library");
+        return;
+    }
+    toast("info", `${libPretty(name)} ${on ? "activated" : "deactivated"}`, "Library");
+    libRender();
+}
+
+async function libCreateLorebook() {
+    const input = await libPrompt("New lorebook", "", "Create");
+    const name = (input || "").trim();
+    if (!name) return;
+    if (lib.names.includes(name)) {
+        toast("warning", "A lorebook with that name already exists.", "Library");
+        return;
+    }
+    try {
+        const before = new Set(lib.names);
+        await libApi("/api/worldinfo/edit", { name, data: { entries: {} } });
+        await libUpdateStList();
+        await libReload();
+        const created = lib.names.find(n => !before.has(n)) || name;
+        lib.counts.set(created, 0);
+        if (lib.nav.startsWith("f:")) libAssign(created, lib.nav.slice(2));
+        libRender();
+        toast("success", `Created ${libPretty(created)}`, "Library");
+    } catch (error) {
+        console.error(`[${extensionName}] Create lorebook failed:`, error);
+        toast("error", "Couldn't create the lorebook.", "Library");
+    }
+}
+
+async function libImportFiles(files) {
+    const before = new Set(lib.names);
+    let ok = 0;
+    for (const file of files) {
+        try {
+            const headers = typeof ST.getRequestHeaders === "function" ? ST.getRequestHeaders() : {};
+            delete headers["Content-Type"];   // let the browser set the multipart boundary
+            const fd = new FormData();
+            fd.append("avatar", file);
+            const res = await fetch("/api/worldinfo/import", { method: "POST", headers, body: fd, cache: "no-cache" });
+            if (!res.ok) throw new Error(`import failed (${res.status})`);
+            ok++;
+        } catch (error) {
+            console.error(`[${extensionName}] Import failed:`, error);
+            toast("error", `Couldn't import ${file.name}`, "Library");
+        }
+    }
+    if (!ok) return;
+    await libUpdateStList();
+    await libReload();
+    if (lib.nav.startsWith("f:")) {
+        lib.names.filter(n => !before.has(n)).forEach(n => { libSettings().assign[n] = lib.nav.slice(2); });
+        save();
+        libRender();
+    }
+    toast("success", `Imported ${ok} lorebook${ok === 1 ? "" : "s"}`, "Library");
+}
+
+function libUniqueName(base) {
+    let n = `${base} copy`;
+    let i = 2;
+    while (lib.names.includes(n)) n = `${base} copy ${i++}`;
+    return n;
+}
+
+async function libDuplicate(name) {
+    try {
+        const copyName = libUniqueName(name);
+        const data = await (await libApi("/api/worldinfo/get", { name })).json();
+        await libApi("/api/worldinfo/edit", { name: copyName, data });
+        await libUpdateStList();
+        const before = new Set(lib.names);
+        await libReload();
+        const created = lib.names.find(n => !before.has(n)) || copyName;
+        const fid = libFolderOf(name);
+        if (fid) libAssign(created, fid);
+        if (lib.counts.has(name)) lib.counts.set(created, lib.counts.get(name));
+        libRender();
+        toast("success", `Duplicated as ${libPretty(created)}`, "Library");
+    } catch (error) {
+        console.error(`[${extensionName}] Duplicate failed:`, error);
+        toast("error", "Couldn't duplicate the lorebook.", "Library");
+    }
+}
+
+async function libRename(name) {
+    const input = await libPrompt("Rename lorebook", name, "Rename");
+    const newName = (input || "").trim();
+    if (!newName || newName === name) return;
+    if (lib.names.includes(newName)) {
+        toast("warning", "A lorebook with that name already exists.", "Library");
+        return;
+    }
+    try {
+        const wasActive = lib.active.has(name);
+        const data = await (await libApi("/api/worldinfo/get", { name })).json();
+        await libApi("/api/worldinfo/edit", { name: newName, data });
+        if (wasActive) libSetActive(name, false);
+        await libApi("/api/worldinfo/delete", { name });
+        await libUpdateStList();
+
+        const before = new Set(lib.names);
+        await libReload();
+        const created = lib.names.find(n => !before.has(n)) || newName;
+
+        // carry over folder, cover and active state
+        const fid = libSettings().assign[name];
+        delete libSettings().assign[name];
+        if (fid) libSettings().assign[created] = fid;
+        save();
+        if (lib.covers[name]) {
+            lib.covers[created] = lib.covers[name];
+            delete lib.covers[name];
+            libCoversSave();
+        }
+        if (lib.counts.has(name)) lib.counts.set(created, lib.counts.get(name));
+        lib.counts.delete(name);
+        if (wasActive) libSetActive(created, true);
+        libRender();
+        toast("success", `Renamed to ${libPretty(created)}`, "Library");
+    } catch (error) {
+        console.error(`[${extensionName}] Rename failed:`, error);
+        toast("error", "Couldn't rename the lorebook.", "Library");
+        await libReload();
+    }
+}
+
+async function libExport(name) {
+    try {
+        const data = await (await libApi("/api/worldinfo/get", { name })).json();
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${name}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 2000);
+    } catch (error) {
+        console.error(`[${extensionName}] Export failed:`, error);
+        toast("error", "Couldn't export the lorebook.", "Library");
+    }
+}
+
+async function libDelete(name) {
+    if (!window.confirm(`Delete the lorebook “${libPretty(name)}”? This can't be undone.`)) return;
+    try {
+        if (lib.active.has(name)) libSetActive(name, false);
+        await libApi("/api/worldinfo/delete", { name });
+        await libUpdateStList();
+        delete libSettings().assign[name];
+        save();
+        if (lib.covers[name]) {
+            delete lib.covers[name];
+            libCoversSave();
+        }
+        lib.counts.delete(name);
+        await libReload();
+        toast("success", "Lorebook deleted", "Library");
+    } catch (error) {
+        console.error(`[${extensionName}] Delete failed:`, error);
+        toast("error", "Couldn't delete the lorebook.", "Library");
+    }
+}
+
+/* ---------- Covers ---------- */
+
+function libPickCover(name) {
+    lib.coverName = name;
+    const input = document.getElementById("lib_cover_file");
+    input.value = "";
+    input.click();
+}
+
+function libReadCover(file) {
+    const name = lib.coverName;
+    if (!file || !name) return;
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+        const max = 640;
+        const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+        const c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(img.naturalWidth * k));
+        c.height = Math.max(1, Math.round(img.naturalHeight * k));
+        c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        lib.covers[name] = c.toDataURL("image/webp", 0.82);
+        if (libCoversSave()) libRender();
+    };
+    img.onerror = () => {
+        URL.revokeObjectURL(url);
+        toast("error", "Couldn't read that image.", "Library");
+    };
+    img.src = url;
+}
+
+/* ---------- Folder actions ---------- */
+
+async function libNewFolder(parentId) {
+    const input = await libPrompt(parentId ? "New subfolder" : "New folder", "", "Create");
+    const name = (input || "").trim();
+    if (!name) return;
+    const siblings = libChildren(parentId || null);
+    if (siblings.some(f => f.name.toLowerCase() === name.toLowerCase())) {
+        toast("warning", "A folder with that name already exists here.", "Library");
+        return;
+    }
+    const folder = { id: uid(), name, parent: parentId || null };
+    libFolders().push(folder);
+    save();
+    lib.nav = `f:${folder.id}`;
+    lib.page = 1;
+    libRender();
+}
+
+async function libRenameFolder() {
+    if (!lib.nav.startsWith("f:")) return;
+    const f = libFolderById(lib.nav.slice(2));
+    if (!f) return;
+    const input = await libPrompt("Rename folder", f.name, "Rename");
+    const name = (input || "").trim();
+    if (!name || name === f.name) return;
+    f.name = name;
+    save();
+    libRender();
+}
+
+function libDeleteFolder() {
+    if (!lib.nav.startsWith("f:")) return;
+    const id = lib.nav.slice(2);
+    const f = libFolderById(id);
+    if (!f) return;
+    if (!window.confirm(`Delete the folder “${f.name}” and its subfolders? The lorebooks inside are kept and move to No Folder.`)) return;
+    const ids = libDescendants(id);
+    const s = libSettings();
+    s.folders = s.folders.filter(x => !ids.has(x.id));
+    Object.keys(s.assign).forEach(n => { if (ids.has(s.assign[n])) delete s.assign[n]; });
+    save();
+    lib.nav = "all";
+    lib.page = 1;
+    libRender();
+}
+
+/* ---------- Sheets ---------- */
+
+function libOpenSheet(name) {
+    lib.sheetName = name;
+    const active = lib.active.has(name);
+    const hasCover = !!lib.covers[name];
+
+    $("#lib_sheet_title").text(libPretty(name));
+    $("#lib_sheet_sub").text(`${libCountText(name)} · ${libFolderLabel(name)}`);
+
+    const rows = [
+        ["fa-pen-to-square", "Open in World Info editor", "edit"],
+        [active ? "fa-toggle-on" : "fa-toggle-off", active ? "Deactivate (global)" : "Activate (global)", "toggle"],
+        ["fa-folder-open", "Move to folder…", "move"],
+        ["fa-image", hasCover ? "Change cover image" : "Set cover image", "cover"],
+    ];
+    if (hasCover) rows.push(["fa-eraser", "Remove cover image", "uncover"]);
+    rows.push(
+        ["fa-pen", "Rename", "rename"],
+        ["fa-copy", "Duplicate", "dup"],
+        ["fa-file-export", "Export (.json)", "export"],
+        ["fa-trash", "Delete", "delete"]
+    );
+
+    const list = $("#lib_sheet_list").empty();
+    rows.forEach(([icon, label, act]) => {
+        list.append(
+            $("<div class='sn-tpl-row lib-act'>")
+                .attr("data-act", act)
+                .toggleClass("lib-danger", act === "delete")
+                .append(
+                    $("<div class='sn-tpl-ico'>").append($("<i class='fa-solid'>").addClass(icon)),
+                    $("<div class='sn-tpl-body'>").append($("<div class='sn-tpl-name'>").text(label))
+                )
+        );
+    });
+    openOverlay("#lib_sheet_overlay");
+}
+
+function libOpenMove(name) {
+    lib.moveName = name;
+    const current = libFolderOf(name);
+    $("#lib_move_sub").text(libPretty(name));
+
+    const list = $("#lib_move_list").empty();
+    const row = (id, label, depth, on) => {
+        list.append(
+            $("<div class='sn-tpl-row lib-move-row'>")
+                .attr("data-id", id)
+                .toggleClass("sn-selected", on)
+                .css("margin-left", `${depth * 14}px`)
+                .append(
+                    $("<div class='sn-tpl-ico'>").append($("<i class='fa-solid'>").addClass(id ? "fa-folder" : "fa-book")),
+                    $("<div class='sn-tpl-body'>").append($("<div class='sn-tpl-name'>").text(label)),
+                    on ? $("<i class='fa-solid fa-check ft-check' style='color:var(--aki-accent)'></i>") : ""
+                )
+        );
+    };
+    row("", "No Folder", 0, !current);
+    libFlatFolders().forEach(({ folder, depth }) => row(folder.id, folder.name, depth, folder.id === current));
+    if (!libFolders().length) {
+        list.append($("<div class='sn-empty'>").text("No folders yet. Close this and tap “New Folder”."));
+    }
+    openOverlay("#lib_move_overlay");
+}
+
+/* ---------- Events ---------- */
+
+function libBind() {
+    // Header + toolbar
+    $("#lib_close").on("click", libClose);
+    $("#lib_refresh").on("click", async () => {
+        libCoversLoad();
+        await libUpdateStList();
+        await libReload(false);
+        toast("info", "Refreshed", "Library");
+    });
+    $("#lib_search").on("input", function () {
+        lib.search = String($(this).val() || "");
+        lib.page = 1;
+        libRender();
+    });
+    $("#lib_sort").on("change", function () {
+        libSettings().sort = String($(this).val());
+        lib.page = 1;
+        save();
+        libRender();
+    });
+    $("#lib_per").on("change", function () {
+        libSettings().perPage = Number($(this).val());
+        lib.page = 1;
+        save();
+        libRender();
+    });
+    $("#lib_new_book").on("click", libCreateLorebook);
+    $("#lib_import").on("click", () => {
+        const input = document.getElementById("lib_import_file");
+        input.value = "";
+        input.click();
+    });
+    $("#lib_import_file").on("change", function () {
+        const files = Array.from(this.files || []);
+        if (files.length) libImportFiles(files);
+    });
+    $("#lib_cover_file").on("change", function () {
+        libReadCover((this.files || [])[0]);
+    });
+    $("#lib_new_folder").on("click", () => libNewFolder(null));
+    $("#lib_subfolder").on("click", () => {
+        if (!lib.nav.startsWith("f:")) {
+            toast("info", "Open a folder first, then tap Subfolder.", "Library");
+            return;
+        }
+        libNewFolder(lib.nav.slice(2));
+    });
+    $("#lib_folder_rename").on("click", libRenameFolder);
+    $("#lib_folder_delete").on("click", libDeleteFolder);
+
+    // Paging
+    $("#lib_prev").on("click", () => { lib.page--; libRender(); });
+    $("#lib_next").on("click", () => { lib.page++; libRender(); });
+
+    // Folder list
+    $("#lib_nav").on("click", ".lib-nav-item", function () {
+        lib.nav = String($(this).attr("data-nav"));
+        lib.page = 1;
+        libRender();
+    });
+
+    // Cards
+    const nameOf = el => String($(el).closest(".lib-card").attr("data-name"));
+    $("#lib_grid").on("click", ".lib-badge", function (e) {
+        e.stopPropagation();
+        libOpenMove(nameOf(this));
+    });
+    $("#lib_grid").on("click", ".lib-q-edit", function (e) {
+        e.stopPropagation();
+        libOpenInEditor(nameOf(this));
+    });
+    $("#lib_grid").on("click", ".lib-q-active", function (e) {
+        e.stopPropagation();
+        libToggleActive(nameOf(this));
+    });
+    $("#lib_grid").on("click", ".lib-q-more", function (e) {
+        e.stopPropagation();
+        libOpenSheet(nameOf(this));
+    });
+    $("#lib_grid").on("click", ".lib-card", function () {
+        libOpenSheet(String($(this).attr("data-name")));
+    });
+
+    // Drag a card onto a folder (desktop / tablet)
+    $("#lib_grid").on("dragstart", ".lib-card", function (e) {
+        const dt = e.originalEvent.dataTransfer;
+        dt.setData("text/plain", String($(this).attr("data-name")));
+        dt.effectAllowed = "move";
+    });
+    $("#lib_nav").on("dragover", ".lib-nav-item", function (e) {
+        const key = String($(this).attr("data-nav"));
+        if (key === "none" || key.startsWith("f:")) {
+            e.preventDefault();
+            $(this).addClass("lib-drop");
+        }
+    });
+    $("#lib_nav").on("dragleave", ".lib-nav-item", function () {
+        $(this).removeClass("lib-drop");
+    });
+    $("#lib_nav").on("drop", ".lib-nav-item", function (e) {
+        e.preventDefault();
+        $(this).removeClass("lib-drop");
+        const key = String($(this).attr("data-nav"));
+        const name = e.originalEvent.dataTransfer.getData("text/plain");
+        if (!name || !lib.names.includes(name)) return;
+        if (key === "none") libAssign(name, null);
+        else if (key.startsWith("f:")) libAssign(name, key.slice(2));
+        else return;
+        libRender();
+    });
+
+    // Action sheet
+    $("#lib_sheet_overlay").on("click", e => { if (e.target.id === "lib_sheet_overlay") closeOverlay("#lib_sheet_overlay"); });
+    $("#lib_sheet_handle, #lib_sheet_close").on("click", () => closeOverlay("#lib_sheet_overlay"));
+    $("#lib_sheet_list").on("click", ".lib-act", async function () {
+        const name = lib.sheetName;
+        const act = String($(this).attr("data-act"));
+        closeOverlay("#lib_sheet_overlay");
+        if (!name) return;
+        if (act === "edit") await libOpenInEditor(name);
+        else if (act === "toggle") libToggleActive(name);
+        else if (act === "move") libOpenMove(name);
+        else if (act === "cover") libPickCover(name);
+        else if (act === "uncover") { delete lib.covers[name]; libCoversSave(); libRender(); }
+        else if (act === "rename") await libRename(name);
+        else if (act === "dup") await libDuplicate(name);
+        else if (act === "export") await libExport(name);
+        else if (act === "delete") await libDelete(name);
+    });
+
+    // Move-to-folder sheet
+    $("#lib_move_overlay").on("click", e => { if (e.target.id === "lib_move_overlay") closeOverlay("#lib_move_overlay"); });
+    $("#lib_move_handle, #lib_move_close").on("click", () => closeOverlay("#lib_move_overlay"));
+    $("#lib_move_list").on("click", ".lib-move-row", function () {
+        const id = String($(this).attr("data-id") || "");
+        if (lib.moveName) libAssign(lib.moveName, id || null);
+        closeOverlay("#lib_move_overlay");
+        libRender();
+    });
+
+    // Name prompt
+    $("#lib_prompt_overlay").on("click", e => { if (e.target.id === "lib_prompt_overlay") libPromptDone(null); });
+    $("#lib_prompt_handle, #lib_prompt_cancel").on("click", () => libPromptDone(null));
+    $("#lib_prompt_ok").on("click", () => libPromptDone(String($("#lib_prompt_input").val() || "")));
+    $("#lib_prompt_input").on("keydown", e => {
+        if (e.key === "Enter") {
+            e.preventDefault();
+            libPromptDone(String($("#lib_prompt_input").val() || ""));
+        }
+    });
+
+    // Escape closes the top-most layer
+    $(document).on("keydown", e => {
+        if (e.key !== "Escape") return;
+        if ($("#lib_prompt_overlay").hasClass("sn-open")) libPromptDone(null);
+        else if ($("#lib_move_overlay").hasClass("sn-open")) closeOverlay("#lib_move_overlay");
+        else if ($("#lib_sheet_overlay").hasClass("sn-open")) closeOverlay("#lib_sheet_overlay");
+        else if ($("#lib_overlay").hasClass("lib-open")) libClose();
+    });
+
+    $(document).on("click", "#aki_library_btn, #option_aki_library", e => {
+        e.preventDefault();
+        e.stopPropagation();
+        libOpen();
+    });
+}
+
+/* ---------- The "Library" button next to Manager in World Info ---------- */
+
+function libInsertButton() {
+    if ($("#aki_library_btn").length) return true;
+
+    const create = $("#world_create_button").first();
+    let manager = $();
+    if (create.length) {
+        manager = create.parent().children().filter(function () {
+            return $(this).text().trim().toLowerCase() === "manager";
+        }).first();
+    }
+
+    const src = manager.length ? manager : create;
+    if (!src.length) return false;
+
+    // Copy the look of the neighbouring button, minus its own icon classes
+    const classes = (src.attr("class") || "menu_button menu_button_icon")
+        .split(/\s+/)
+        .filter(c => c && !/^fa(-.+)?$/.test(c))
+        .join(" ");
+
+    const btn = $("<div>")
+        .attr({ id: "aki_library_btn", class: classes, title: "Aki's Lorebook Manager", tabindex: "0" })
+        .html('<i class="fa-solid fa-book-atlas"></i> <span>Library</span>');
+
+    if (manager.length) manager.after(btn);
+    else create.before(btn);
+
+    console.log(`[${extensionName}] Library button placed ${manager.length ? "next to Manager" : "before Create"}`);
+    btn.toggleClass("sn-hidden", !libEnabled());
+    return true;
+}
+
+// Last resort: a ☰ menu entry, so the Library is always reachable
+function libInsertMenuFallback() {
+    if ($("#option_aki_library").length || $("#aki_library_btn").length) return;
+    const item = $(
+        `<a id="option_aki_library">
+            <i class="fa-lg fa-solid fa-book-atlas"></i>
+            <span>Library</span>
+        </a>`
+    );
+    const anchor = $("#option_scene_notes").length ? $("#option_scene_notes") : $("#option_impersonate");
+    if (anchor.length) anchor.after(item);
+    else $("#options .options-content, #options").first().append(item);
+    item.toggleClass("sn-hidden", !libEnabled());
+    toast("warning", "Couldn't find the World Info toolbar, so Library is in the ☰ menu.", "Library");
+}
+
+function libRefreshEnabled() {
+    $("#aki_library_btn, #option_aki_library").toggleClass("sn-hidden", !libEnabled());
+    if (!libEnabled()) libClose();
+}
+
+function initLibrary() {
+    libBuildUI();
+    libBind();
+
+    if (!libInsertButton()) {
+        // The World Info panel may still be loading, so try again for a few seconds
+        let tries = 0;
+        const timer = setInterval(() => {
+            tries++;
+            if (libInsertButton()) {
+                clearInterval(timer);
+            } else if (tries >= 10) {
+                clearInterval(timer);
+                libInsertMenuFallback();
+            }
+        }, 800);
+    }
+    libRefreshEnabled();
+}
+
 /* ------------------------------------------------------------------ */
 /* Init                                                                */
 /* ------------------------------------------------------------------ */
@@ -1781,6 +2898,13 @@ jQuery(async () => {
             zRefresh();
             toast("info", `Enlarge avatar ${zoomSettings().enabled ? "enabled" : "disabled"}`, "Avatar Zoom");
         });
+
+        $("#aki_library_enabled").prop("checked", libEnabled()).on("input", function () {
+            libSettings().enabled = Boolean($(this).prop("checked"));
+            save();
+            libRefreshEnabled();
+            toast("info", `Lorebook Library ${libSettings().enabled ? "enabled" : "disabled"}`, "Library");
+        });
     } catch (error) {
         console.warn(`[${extensionName}] Could not load settings.html:`, error);
     }
@@ -1812,6 +2936,13 @@ jQuery(async () => {
         console.log(`[${extensionName}] ✅ Avatar zoom ready`);
     } catch (error) {
         console.error(`[${extensionName}] ❌ Avatar zoom failed:`, error);
+    }
+
+    try {
+        initLibrary();
+        console.log(`[${extensionName}] ✅ Lorebook library ready`);
+    } catch (error) {
+        console.error(`[${extensionName}] ❌ Lorebook library failed:`, error);
     }
 
     try {
