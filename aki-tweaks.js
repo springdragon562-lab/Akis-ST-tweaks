@@ -7,7 +7,9 @@
  *  5. Enlarge Avatar: tap a chat avatar to float it, drag / pinch / rotate / close
  *  6. Aki's Lorebook Manager: "Library" button in World Info (folders, covers, multi-select,
  *     built-in entry editor with entry folders, clear enabled / disabled toggle per entry)
- *  7. Message Bookmarks: star icon beside the trash icon, bookmarked messages get a small star,
+ *  7. Versions: several named versions of one persona's description, switched from a
+ *     dropdown (create / duplicate / rename / delete) between the persona buttons and the description
+ *  8. Message Bookmarks: star icon beside the trash icon, bookmarked messages get a small star,
  *     and a "Bookmarks" list in the magic wand menu (after Deslopper stats) to jump back to them
  * Each feature can be switched on/off in Extensions → Aki's ST Tweaks.
  */
@@ -38,6 +40,8 @@ function initSettings() {
     root.deleteOptions = Object.assign({ enabled: true }, root.deleteOptions || {});
     root.copyOptions = Object.assign({ enabled: true }, root.copyOptions || {});
     root.bookmarks = Object.assign({ enabled: true }, root.bookmarks || {});
+    root.alterEgos = Object.assign({ enabled: true, personas: {} }, root.alterEgos || {});
+    if (!root.alterEgos.personas || typeof root.alterEgos.personas !== "object") root.alterEgos.personas = {};
     root.avatarZoom = Object.assign({ enabled: true, cx: null, cy: null, w: null, rot: 0 }, root.avatarZoom || {});
     root.library = Object.assign({ enabled: true, folders: [], assign: {}, entryFolders: {}, entrySort: "order-desc", sort: "name-asc", perPage: 24 }, root.library || {});
     if (!root.library.entryFolders || typeof root.library.entryFolders !== "object") root.library.entryFolders = {};
@@ -738,6 +742,274 @@ function toolbarRefresh() {
     }
     toolbarAdd();
     bmMenuPlace();
+}
+
+/* ================================================================== */
+/* FEATURE 8: Versions (several versions of one persona)              */
+/* ================================================================== */
+/* Each persona can hold several named versions of its description. The version that is
+ * selected is the one SillyTavern actually uses: switching swaps the text into the normal
+ * "Persona Description" box (so tokens, saving and prompts all work as usual). The other
+ * versions are kept in this extension's settings, keyed by the persona's avatar file. */
+
+const egoSettings = () => extension_settings[extensionName].alterEgos;
+const egoEnabled = () => egoSettings().enabled !== false;
+const egoDesc = () => $("#persona_description");
+
+const EGO_HTML = `
+    <div id="aki_ego_block">
+        <div class="aego-head">
+            <i class="fa-solid fa-masks-theater"></i>
+            <span class="aego-title">Versions</span>
+            <span class="aego-count"></span>
+        </div>
+        <div class="aego-label">Alternative versions</div>
+        <select id="aki_ego_select" class="text_pole"></select>
+        <div class="aego-btns">
+            <div id="aki_ego_create" class="menu_button" title="Create a new, empty version"><i class="fa-solid fa-plus"></i> Create</div>
+            <div id="aki_ego_dup" class="menu_button" title="Copy the current version"><i class="fa-solid fa-clone"></i> Duplicate</div>
+            <div id="aki_ego_rename" class="menu_button" title="Rename the current version"><i class="fa-solid fa-pencil"></i> Rename</div>
+            <div id="aki_ego_delete" class="menu_button red_button" title="Delete the current version"><i class="fa-solid fa-trash-can"></i> Delete</div>
+        </div>
+        <small class="aego-hint">The description below belongs to the selected ego.</small>
+    </div>
+`;
+
+function egoAvatar() {
+    const sel = $("#user_avatar_block .avatar-container.selected").first().attr("data-avatar-id");
+    return sel || (ST.user_avatar ? String(ST.user_avatar) : "");
+}
+
+const egoStore = (avatar) => (avatar ? egoSettings().personas[avatar] || null : null);
+const egoActive = (store) => store.list.find(e => e.id === store.active) || store.list[0];
+
+// Creates the stored list for a persona the first time it is needed (the current text becomes "Original")
+function egoEnsure(avatar) {
+    const all = egoSettings().personas;
+    if (!all[avatar]) {
+        all[avatar] = {
+            active: "main",
+            list: [{ id: "main", name: "Original", description: String(egoDesc().val() || "") }],
+        };
+    }
+    return all[avatar];
+}
+
+// Puts text into the real Persona Description box and lets SillyTavern save it
+function egoSetText(text) {
+    egoDesc().val(text).trigger("input");
+}
+
+function egoDialog({ title, message = "", input = false, value = "", okLabel = "OK", danger = false }) {
+    return new Promise(resolve => {
+        $("#aki_ego_overlay").remove();
+        const ov = $(`
+            <div id="aki_ego_overlay">
+                <div class="aego-modal">
+                    <h3></h3>
+                    <p class="aego-msg"></p>
+                    <input type="text" class="text_pole aego-input" maxlength="60" autocomplete="off" />
+                    <div class="aego-actions">
+                        <div class="menu_button aego-cancel">Cancel</div>
+                        <div class="menu_button aego-ok"></div>
+                    </div>
+                </div>
+            </div>
+        `);
+        ov.find("h3").text(title);
+        ov.find(".aego-msg").text(message).toggle(!!message);
+        ov.find(".aego-input").toggle(input).val(value);
+        ov.find(".aego-ok").text(okLabel).toggleClass("red_button", danger);
+
+        const done = (v) => { ov.remove(); resolve(v); };
+        ov.on("click", (e) => { if (e.target.id === "aki_ego_overlay") done(null); });
+        ov.find(".aego-cancel").on("click", () => done(null));
+        ov.find(".aego-ok").on("click", () => done(input ? String(ov.find(".aego-input").val() || "").trim() : true));
+        ov.find(".aego-input").on("keydown", (e) => {
+            if (e.key === "Enter") { e.preventDefault(); ov.find(".aego-ok").trigger("click"); }
+            else if (e.key === "Escape") done(null);
+        });
+
+        $("body").append(ov);
+        if (input) setTimeout(() => ov.find(".aego-input").trigger("focus").trigger("select"), 60);
+    });
+}
+
+function egoRender() {
+    if (!egoEnabled()) {
+        $("#aki_ego_block").remove();
+        return;
+    }
+
+    let block = $("#aki_ego_block");
+    if (!block.length) {
+        block = $(EGO_HTML);
+        const anchor = $("#persona_controls").first();
+        if (anchor.length) {
+            anchor.after(block);   // between the persona buttons and the description
+        } else {
+            const heading = egoDesc().prev("h4");
+            if (!heading.length) return;   // persona panel not found
+            heading.before(block);
+        }
+    }
+
+    const store = egoStore(egoAvatar());
+    const list = store ? store.list : [{ id: "main", name: "Original" }];
+    const active = store ? egoActive(store).id : "main";
+
+    const select = block.find("#aki_ego_select").empty();
+    list.forEach(e => select.append($("<option>").val(e.id).text(e.name)));
+    select.val(active);
+
+    block.find(".aego-count").text(list.length > 1 ? `${list.length} versions` : "");
+    block.find("#aki_ego_delete").toggleClass("aego-disabled", active === "main");
+}
+
+function egoSwitch(avatar, id) {
+    const store = egoStore(avatar);
+    if (!store) return;
+    const next = store.list.find(e => e.id === id);
+    if (!next || next.id === store.active) return;
+
+    // remember whatever is in the box right now for the version we are leaving
+    egoActive(store).description = String(egoDesc().val() || "");
+    store.active = next.id;
+    egoSetText(next.description || "");
+    save();
+    egoRender();
+}
+
+async function egoCreate() {
+    const avatar = egoAvatar();
+    if (!avatar) { toast("error", "No persona selected", "Versions"); return; }
+
+    const name = await egoDialog({
+        title: "New version",
+        message: "Name this version. It starts with an empty description. Use Duplicate to start from a copy instead.",
+        input: true,
+        okLabel: "Create",
+    });
+    if (name === null) return;
+
+    const store = egoEnsure(avatar);
+    egoActive(store).description = String(egoDesc().val() || "");
+    const ego = { id: uid(), name: name || "New ego", description: "" };
+    store.list.push(ego);
+    store.active = ego.id;
+    egoSetText("");
+    save();
+    egoRender();
+}
+
+async function egoDuplicate() {
+    const avatar = egoAvatar();
+    if (!avatar) { toast("error", "No persona selected", "Versions"); return; }
+
+    const store = egoEnsure(avatar);
+    const current = egoActive(store);
+    current.description = String(egoDesc().val() || "");
+
+    const name = await egoDialog({
+        title: "Duplicate version",
+        message: `Copy "${current.name}" into a new version.`,
+        input: true,
+        value: `${current.name} copy`,
+        okLabel: "Duplicate",
+    });
+    if (name === null) return;
+
+    const ego = { id: uid(), name: name || `${current.name} copy`, description: current.description };
+    store.list.push(ego);
+    store.active = ego.id;
+    egoSetText(ego.description);
+    save();
+    egoRender();
+}
+
+async function egoRename() {
+    const avatar = egoAvatar();
+    if (!avatar) { toast("error", "No persona selected", "Versions"); return; }
+
+    const store = egoEnsure(avatar);
+    const current = egoActive(store);
+    const name = await egoDialog({
+        title: "Rename version",
+        input: true,
+        value: current.name,
+        okLabel: "Rename",
+    });
+    if (!name) return;   // cancelled or left empty
+
+    current.name = name;
+    save();
+    egoRender();
+}
+
+async function egoDelete() {
+    const store = egoStore(egoAvatar());
+    if (!store || store.active === "main") {
+        toast("info", "The original can't be deleted, but you can rename it.", "Versions");
+        return;
+    }
+    const current = egoActive(store);
+    const ok = await egoDialog({
+        title: "Delete version?",
+        message: `"${current.name}" will be removed. The original version comes back.`,
+        okLabel: "Delete",
+        danger: true,
+    });
+    if (!ok) return;
+
+    store.list = store.list.filter(e => e.id !== current.id);
+    const main = store.list.find(e => e.id === "main") || store.list[0];
+    store.active = main.id;
+    egoSetText(main.description || "");
+    save();
+    egoRender();
+}
+
+function initAlterEgo() {
+    // keep the selected version in step with whatever you type in the description box
+    $(document).on("input", "#persona_description", function () {
+        const store = egoStore(egoAvatar());
+        if (!store) return;
+        const active = egoActive(store);
+        const value = String($(this).val() || "");
+        if (active.description !== value) {
+            active.description = value;
+            save();
+        }
+    });
+
+    $(document).on("change", "#aki_ego_select", function () {
+        egoSwitch(egoAvatar(), String($(this).val()));
+    });
+    $(document).on("click", "#aki_ego_create", egoCreate);
+    $(document).on("click", "#aki_ego_dup", egoDuplicate);
+    $(document).on("click", "#aki_ego_rename", egoRename);
+    $(document).on("click", "#aki_ego_delete", egoDelete);
+
+    const later = () => setTimeout(egoRender, 80);
+    $(document).on("click", "#persona-management-button, #user_avatar_block .avatar-container", later);
+
+    const { eventSource, event_types } = ST;
+    if (eventSource && event_types) {
+        if (event_types.PERSONA_CHANGED) eventSource.on(event_types.PERSONA_CHANGED, later);
+        if (event_types.CHAT_CHANGED) eventSource.on(event_types.CHAT_CHANGED, later);
+        if (event_types.PERSONA_DELETED) {
+            eventSource.on(event_types.PERSONA_DELETED, (payload) => {
+                const id = payload && typeof payload === "object" ? payload.avatarId : payload;
+                if (id && egoSettings().personas[id]) {
+                    delete egoSettings().personas[id];
+                    save();
+                }
+                later();
+            });
+        }
+    }
+
+    egoRender();
 }
 
 /* ================================================================== */
@@ -4293,6 +4565,13 @@ jQuery(async () => {
             toast("info", `Copy message ${copySettings().enabled ? "enabled" : "disabled"}`, "Copy Message");
         });
 
+        $("#aki_ego_enabled").prop("checked", egoEnabled()).on("input", function () {
+            egoSettings().enabled = Boolean($(this).prop("checked"));
+            save();
+            egoRender();
+            toast("info", `Persona versions ${egoSettings().enabled ? "enabled" : "disabled"}`, "Versions");
+        });
+
         $("#aki_bookmark_enabled").prop("checked", bmEnabled()).on("input", function () {
             bmSettings().enabled = Boolean($(this).prop("checked"));
             save();
@@ -4343,6 +4622,13 @@ jQuery(async () => {
         console.log(`[${extensionName}] ✅ Copy message ready`);
     } catch (error) {
         console.error(`[${extensionName}] ❌ Copy message failed:`, error);
+    }
+
+    try {
+        initAlterEgo();
+        console.log(`[${extensionName}] ✅ Persona versions ready`);
+    } catch (error) {
+        console.error(`[${extensionName}] ❌ Persona versions failed:`, error);
     }
 
     try {
