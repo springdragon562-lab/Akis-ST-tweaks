@@ -6,7 +6,8 @@
  *  4. Character Folders: folder button beside the character search icon
  *  5. Enlarge Avatar: tap a chat avatar to float it, drag / pinch / rotate / close
  *  6. Aki's Lorebook Manager: "Library" button in World Info (folders, covers, multi-select,
- *     built-in entry editor with entry folders)
+ *     built-in entry editor with entry folders, clear enabled / disabled toggle per entry)
+ *  7. Message Bookmarks: star icon beside the trash icon, bookmarked messages get a small star
  * Each feature can be switched on/off in Extensions → Aki's ST Tweaks.
  */
 import { extension_settings, getContext } from "../../../extensions.js";
@@ -35,6 +36,7 @@ function initSettings() {
 
     root.deleteOptions = Object.assign({ enabled: true }, root.deleteOptions || {});
     root.copyOptions = Object.assign({ enabled: true }, root.copyOptions || {});
+    root.bookmarks = Object.assign({ enabled: true }, root.bookmarks || {});
     root.avatarZoom = Object.assign({ enabled: true, cx: null, cy: null, w: null, rot: 0 }, root.avatarZoom || {});
     root.library = Object.assign({ enabled: true, folders: [], assign: {}, entryFolders: {}, entrySort: "order-desc", sort: "name-asc", perPage: 24 }, root.library || {});
     if (!root.library.entryFolders || typeof root.library.entryFolders !== "object") root.library.entryFolders = {};
@@ -686,7 +688,8 @@ const copyEnabled = () => copySettings().enabled !== false;
 function toolbarAdd() {
     const wantDel = delEnabled();
     const wantCopy = copyEnabled();
-    if (!wantDel && !wantCopy) return;
+    const wantBm = bmEnabled();
+    if (!wantDel && !wantCopy && !wantBm) return;
 
     $("#chat .mes").each(function () {
         const buttons = $(this).find(".mes_buttons").first();
@@ -704,6 +707,18 @@ function toolbarAdd() {
             if (del.length) del.after(copyBtn);   // right beside the trash icon
             else buttons.prepend(copyBtn);
         }
+
+        if (wantBm) {
+            let bm = buttons.find(".aki_bm_btn").first();
+            if (!bm.length) {
+                bm = $(`<div class="mes_button aki_bm_btn fa-regular fa-star interactable" title="Bookmark message" tabindex="0"></div>`);
+                buttons.prepend(bm);
+            }
+            // keep the star directly to the left of the trash icon
+            const del = buttons.find(".mdo_delete_btn").first();
+            if (del.length && !bm.next().is(del)) del.before(bm);
+            bmApply($(this));
+        }
     });
 }
 
@@ -716,7 +731,78 @@ function toolbarRefresh() {
         $(".aki_copy_btn").remove();
         copyCloseModal();
     }
+    if (!bmEnabled()) {
+        $(".aki_bm_btn, .aki_bm_star").remove();
+    }
     toolbarAdd();
+}
+
+/* ================================================================== */
+/* FEATURE 7: Message bookmarks (star icon + star on bookmarked msgs)  */
+/* ================================================================== */
+/* The bookmark is stored on the message itself (message.aki_bookmark) so it is saved
+ * with the chat file, follows the message when others are deleted, and survives swipes. */
+
+const bmSettings = () => extension_settings[extensionName].bookmarks;
+const bmEnabled = () => bmSettings().enabled !== false;
+const bmIsOn = (mesId) => !!(getContext().chat && getContext().chat[mesId] && getContext().chat[mesId].aki_bookmark);
+
+// Brings one message's toolbar icon and little star in line with its bookmark state
+function bmApply(mes) {
+    const mesId = Number(mes.attr("mesid"));
+    if (Number.isNaN(mesId)) return;
+    const on = bmIsOn(mesId);
+
+    const btn = mes.find(".aki_bm_btn").first();
+    if (btn.length && btn.hasClass("fa-solid") !== on) {
+        btn.toggleClass("fa-solid", on)
+            .toggleClass("fa-regular", !on)
+            .toggleClass("aki_bm_on", on)
+            .attr("title", on ? "Remove bookmark" : "Bookmark message");
+    }
+
+    const star = mes.find(".aki_bm_star");
+    if (on && !star.length) {
+        const el = $(`<span class="aki_bm_star fa-solid fa-star" title="Bookmarked"></span>`);
+        const name = mes.find(".name_text").first();
+        if (name.length) name.after(el);
+        else mes.find(".ch_name").first().append(el);
+    } else if (!on && star.length) {
+        star.remove();
+    } else if (on && star.length > 1) {
+        star.slice(1).remove();
+    }
+}
+
+async function bmToggle(mesId) {
+    const ctx = getContext();
+    const msg = ctx.chat && ctx.chat[mesId];
+    if (!msg) return;
+
+    if (msg.aki_bookmark) delete msg.aki_bookmark;
+    else msg.aki_bookmark = true;
+    bmApply($(`#chat .mes[mesid="${mesId}"]`));
+
+    try {
+        const saveChat = ctx.saveChat || ST.saveChatConditional || ST.saveChat;
+        if (typeof saveChat === "function") await saveChat();
+    } catch (error) {
+        console.error(`[${extensionName}] Bookmark save failed:`, error);
+        toast("error", "Could not save the bookmark. Check console.", "Bookmarks");
+    }
+}
+
+function initBookmarks() {
+    $(document).on("click", ".aki_bm_btn", function (e) {
+        e.stopPropagation();
+        const mesId = Number($(this).closest(".mes").attr("mesid"));
+        if (Number.isNaN(mesId)) {
+            toast("error", "Could not find message ID", "Bookmarks");
+            return;
+        }
+        bmToggle(mesId);
+    });
+    toolbarAdd();   // the chat observer from initDeleteOptions keeps new messages in sync
 }
 
 /* ================================================================== */
@@ -3419,6 +3505,7 @@ function edModalHtml() {
                 <div class="ed-toggles">
                     <label class="ed-check"><input type="checkbox" id="ed_f_active" /> <span>Active</span></label>
                     <label class="ed-check"><input type="checkbox" id="ed_f_constant" /> <span>Always on</span></label>
+                    <button type="button" id="ed_f_state" class="ed-state" title="Tap to turn this entry on or off"></button>
                 </div>
 
                 <label class="ed-label" for="ed_f_keys">Keywords</label>
@@ -3524,6 +3611,7 @@ function edRowEl(e) {
     }
 
     const chips = $("<div class='ed-chips'>");
+    if (e.disable) chips.append("<span class='ed-chip ed-chip-off'><i class='fa-solid fa-circle-pause'></i> Disabled</span>");
     if (e.constant) chips.append("<span class='ed-chip ed-chip-on'><i class='fa-solid fa-thumbtack'></i> Always</span>");
     chips.append($("<span class='ed-chip'>").text(edPosLabel(e.position)));
     const fid = edFolderOf(uid);
@@ -3688,6 +3776,7 @@ function edOpenEntry(uid) {
     const folder = isNew ? (ed.nav.startsWith("f:") ? ed.nav.slice(2) : "") : edFolderOf(d.uid);
     edFillFolderSelect(folder);
     $("#ed_f_active").prop("checked", !d.disable);
+    edSyncState();
     $("#ed_f_constant").prop("checked", !!d.constant);
     $("#ed_f_keys").val(edKeys(d).join(", "));
     $("#ed_f_content").val(d.content || "");
@@ -3713,6 +3802,17 @@ function edOpenEntry(uid) {
 
     $("#ed_entry_overlay").addClass("ed-open");
     $(".lib-modal-body").scrollTop(0);
+}
+
+// Shows (and flips) whether the entry is turned off. Off = SillyTavern never triggers it,
+// but it stays in the lorebook until you turn it back on.
+function edSyncState() {
+    const on = $("#ed_f_active").prop("checked");
+    $("#ed_f_state")
+        .toggleClass("ed-state-off", !on)
+        .html(on
+            ? "<i class='fa-solid fa-circle-check'></i> Enabled"
+            : "<i class='fa-solid fa-circle-pause'></i> Disabled &mdash; won't trigger");
 }
 
 function edCloseEntry() {
@@ -4003,6 +4103,12 @@ function edBind() {
         edDeleteEntries([d.uid]);
     });
     $("#ed_f_content").on("input", edUpdateChars);
+    $("#ed_f_active").on("change", edSyncState);
+    $("#ed_f_state").on("click", function () {
+        const box = $("#ed_f_active");
+        box.prop("checked", !box.prop("checked"));
+        edSyncState();
+    });
     $("#ed_f_position").on("change", function () {
         $("#ed_f_depth_wrap").toggleClass("sn-hidden", Number($(this).val()) !== 4);
     });
@@ -4054,6 +4160,13 @@ jQuery(async () => {
             toast("info", `Copy message ${copySettings().enabled ? "enabled" : "disabled"}`, "Copy Message");
         });
 
+        $("#aki_bookmark_enabled").prop("checked", bmEnabled()).on("input", function () {
+            bmSettings().enabled = Boolean($(this).prop("checked"));
+            save();
+            toolbarRefresh();
+            toast("info", `Message bookmarks ${bmSettings().enabled ? "enabled" : "disabled"}`, "Bookmarks");
+        });
+
         $("#aki_folders_enabled").prop("checked", fldEnabled()).on("input", function () {
             fldSettings().enabled = Boolean($(this).prop("checked"));
             save();
@@ -4097,6 +4210,13 @@ jQuery(async () => {
         console.log(`[${extensionName}] ✅ Copy message ready`);
     } catch (error) {
         console.error(`[${extensionName}] ❌ Copy message failed:`, error);
+    }
+
+    try {
+        initBookmarks();
+        console.log(`[${extensionName}] ✅ Message bookmarks ready`);
+    } catch (error) {
+        console.error(`[${extensionName}] ❌ Message bookmarks failed:`, error);
     }
 
     try {
