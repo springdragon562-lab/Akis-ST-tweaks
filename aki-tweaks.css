@@ -1208,3 +1208,50 @@ select.ed-field {
     0%, 55% { box-shadow: 0 0 0 2px #f5c542, 0 0 18px rgba(245, 197, 66, 0.35); }
     100% { box-shadow: 0 0 0 2px transparent, 0 0 18px transparent; }
 }
+
+/* ---- Alter Ego (persona versions) ---- */
+#aki_ego_block {
+    margin: 10px 0 12px;
+    padding: 12px;
+    border-radius: 12px;
+    border: 1px solid var(--aki-line);
+    background: var(--aki-surface);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+#aki_ego_block .aego-head { display: flex; align-items: center; gap: 8px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; font-size: 0.85em; }
+#aki_ego_block .aego-head i { color: var(--aki-accent); }
+#aki_ego_block .aego-count { margin-left: auto; font-weight: 400; text-transform: none; letter-spacing: 0; color: var(--aki-muted); font-size: 0.95em; }
+#aki_ego_block .aego-label { color: var(--aki-muted); font-size: 0.85em; }
+#aki_ego_block #aki_ego_select { width: 100%; font-size: 16px; }
+#aki_ego_block .aego-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+#aki_ego_block .aego-btns .menu_button { width: auto; margin: 0; padding: 6px 12px; gap: 6px; display: inline-flex; align-items: center; }
+#aki_ego_block .aego-disabled { opacity: 0.4; }
+#aki_ego_block .aego-hint { color: var(--aki-muted); }
+
+#aki_ego_overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 99999;
+    background: rgba(0, 0, 0, 0.62);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+#aki_ego_overlay .aego-modal {
+    background: var(--aki-sheet);
+    border: 1px solid var(--aki-line);
+    border-radius: 18px;
+    padding: 18px;
+    width: min(90vw, 400px);
+    color: var(--aki-text);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+#aki_ego_overlay h3 { margin: 0; font-size: 1.1em; font-weight: 600; }
+#aki_ego_overlay .aego-msg { margin: 0; color: var(--aki-muted); font-size: 0.92em; }
+#aki_ego_overlay .aego-input { font-size: 16px; width: 100%; }
+#aki_ego_overlay .aego-actions { display: flex; justify-content: flex-end; gap: 8px; }
+#aki_ego_overlay .aego-actions .menu_button { width: auto; margin: 0; padding: 8px 16px; }
