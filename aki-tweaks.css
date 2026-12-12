@@ -1113,3 +1113,39 @@ select.ed-field {
     .ed-grid { grid-template-columns: minmax(0, 1fr); }
     .lib-selbar { flex-direction: column; align-items: stretch; gap: 8px; }
 }
+
+/* ---- Message bookmarks ---- */
+.aki_bm_btn.aki_bm_on { color: #f5c542; opacity: 1; }
+.aki_bm_star {
+    color: #f5c542;
+    font-size: 0.8em;
+    margin-left: 8px;
+    align-self: center;
+    flex: 0 0 auto;
+    filter: drop-shadow(0 0 3px rgba(245, 197, 66, 0.35));
+}
+
+/* ---- Entry editor: enabled / disabled status ---- */
+.ed-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 14px;
+    border-radius: 16px;
+    border: 1px solid var(--aki-accent-line);
+    background: var(--aki-accent-bg);
+    color: #dfe1ff;
+    font: inherit;
+    font-size: 0.9em;
+    cursor: pointer;
+}
+.ed-state.ed-state-off {
+    background: rgba(192, 57, 43, 0.14);
+    border-color: rgba(192, 57, 43, 0.5);
+    color: #f1a9a0;
+}
+.ed-chip-off {
+    background: rgba(192, 57, 43, 0.14);
+    border-color: rgba(192, 57, 43, 0.5);
+    color: #f1a9a0;
+}
