@@ -7,7 +7,8 @@
  *  5. Enlarge Avatar: tap a chat avatar to float it, drag / pinch / rotate / close
  *  6. Aki's Lorebook Manager: "Library" button in World Info (folders, covers, multi-select,
  *     built-in entry editor with entry folders, clear enabled / disabled toggle per entry)
- *  7. Message Bookmarks: star icon beside the trash icon, bookmarked messages get a small star
+ *  7. Message Bookmarks: star icon beside the trash icon, bookmarked messages get a small star,
+ *     and a "Bookmarks" list in the magic wand menu (after Deslopper stats) to jump back to them
  * Each feature can be switched on/off in Extensions → Aki's ST Tweaks.
  */
 import { extension_settings, getContext } from "../../../extensions.js";
@@ -733,8 +734,10 @@ function toolbarRefresh() {
     }
     if (!bmEnabled()) {
         $(".aki_bm_btn, .aki_bm_star").remove();
+        bmCloseModal();
     }
     toolbarAdd();
+    bmMenuPlace();
 }
 
 /* ================================================================== */
@@ -792,6 +795,135 @@ async function bmToggle(mesId) {
     }
 }
 
+/* ---------- "Bookmarks" entry in the magic wand menu + list of bookmarked messages ---------- */
+
+function bmCloseModal() {
+    $("#aki_bm_overlay").remove();
+}
+
+// Scrolls to a message (loading older messages first if needed) and flashes it
+async function bmJump(mesId) {
+    bmCloseModal();
+    const find = () => $(`#chat .mes[mesid="${mesId}"]`);
+    let el = find();
+
+    if (!el.length) {
+        // Older messages are not drawn until you scroll up, so let SillyTavern load them
+        try {
+            await delRunSlash(`/chat-jump ${mesId}`);
+        } catch (error) {
+            console.warn(`[${extensionName}] /chat-jump failed:`, error);
+        }
+        await new Promise(r => setTimeout(r, 450));
+        el = find();
+    }
+
+    if (!el.length) {
+        toast("warning", "That message isn't loaded yet. Scroll up in the chat, tap \u201cShow more messages\u201d, then try again.", "Bookmarks");
+        return;
+    }
+
+    el[0].scrollIntoView({ behavior: "smooth", block: "center" });
+    el.addClass("aki_bm_flash");
+    setTimeout(() => el.removeClass("aki_bm_flash"), 2200);
+}
+
+function bmShowModal() {
+    bmCloseModal();
+    const chat = getContext().chat || [];
+    const marked = [];
+    chat.forEach((m, i) => { if (m && m.aki_bookmark) marked.push(i); });
+
+    const overlay = $(`
+        <div id="aki_bm_overlay">
+            <div class="abm-modal">
+                <div class="abm-head">
+                    <h3><i class="fa-solid fa-star"></i> Bookmarks${marked.length ? ` (${marked.length})` : ""}</h3>
+                    <button type="button" class="lib-mini lib-icon" id="aki_bm_close" title="Close"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <div class="abm-list"></div>
+            </div>
+        </div>
+    `);
+
+    const list = overlay.find(".abm-list");
+    if (!marked.length) {
+        list.append($("<div class='abm-empty'>").text("No bookmarked messages in this chat yet. Tap the \u2606 icon in a message's toolbar to bookmark it."));
+    } else {
+        marked.forEach(i => {
+            const m = chat[i];
+            const preview = copyStripMarkdown(String(m.mes || "")).replace(/\s+/g, " ").slice(0, 160);
+            const row = $("<div class='abm-row' tabindex='0'>").attr("data-mesid", i).append(
+                $("<div class='abm-row-top'>").append(
+                    $("<span class='abm-num'>").text(`#${i}`),
+                    $("<span class='abm-name'>").text(m.name || "")
+                ),
+                $("<div class='abm-prev'>").text(preview || "(empty message)")
+            );
+            list.append(row);
+        });
+    }
+
+    overlay.on("click", (e) => { if (e.target.id === "aki_bm_overlay") bmCloseModal(); });
+    overlay.find("#aki_bm_close").on("click", bmCloseModal);
+    overlay.on("click", ".abm-row", function () { bmJump(Number($(this).attr("data-mesid"))); });
+    $("body").append(overlay);
+}
+
+// Keeps the "Bookmarks" item in the magic wand menu, right after Deslopper stats
+function bmMenuPlace() {
+    const menu = $("#extensionsMenu");
+    if (!menu.length) return;
+
+    if (!bmEnabled()) {
+        $("#aki_bm_menu").remove();
+        return;
+    }
+
+    let item = $("#aki_bm_menu");
+    if (!item.length) {
+        item = $(`
+            <div id="aki_bm_menu" class="extension_container interactable" tabindex="0">
+                <div class="list-group-item flex-container flexGap5 interactable" title="Show bookmarked messages in this chat">
+                    <div class="fa-solid fa-star extensionsMenuExtensionButton"></div>
+                    <span>Bookmarks</span>
+                </div>
+            </div>
+        `);
+    }
+
+    const deslopper = menu.children().filter(function () {
+        return this.id !== "aki_bm_menu" && /deslop/i.test($(this).text());
+    }).first();
+
+    if (deslopper.length) {
+        if (!deslopper.next().is(item)) deslopper.after(item);
+    } else if (!item.parent().is(menu) || !item.is(menu.children().last())) {
+        menu.append(item);
+    }
+}
+
+function initBookmarkMenu() {
+    $(document).on("click", "#aki_bm_menu", function (e) {
+        e.stopPropagation();
+        bmShowModal();
+        // close the wand menu if it is still open behind the list
+        setTimeout(() => {
+            if ($("#extensionsMenu").is(":visible")) $("#extensionsMenuButton").trigger("click");
+        }, 150);
+    });
+
+    bmMenuPlace();
+
+    const menu = document.getElementById("extensionsMenu");
+    if (menu) {
+        // other extensions add their items later, so re-check the position when the menu changes
+        new MutationObserver(() => bmMenuPlace()).observe(menu, { childList: true });
+    } else {
+        console.warn(`[${extensionName}] #extensionsMenu not found, Bookmarks list entry will not appear`);
+    }
+}
+
 function initBookmarks() {
     $(document).on("click", ".aki_bm_btn", function (e) {
         e.stopPropagation();
@@ -803,6 +935,7 @@ function initBookmarks() {
         bmToggle(mesId);
     });
     toolbarAdd();   // the chat observer from initDeleteOptions keeps new messages in sync
+    initBookmarkMenu();
 }
 
 /* ================================================================== */
