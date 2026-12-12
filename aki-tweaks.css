@@ -892,3 +892,224 @@ body.aki-avatar-zoom #chat .mes .avatar img { cursor: zoom-in; }
     .lib-head-text p { display: none; }
     .lib-tools { margin: 8px 0; }
 }
+
+/* =====================================================================
+   Library: multi-select, entry editor, entry form
+   ===================================================================== */
+
+/* Two screens inside the same panel: the browser and the entry editor */
+.lib-browse, .ed-view {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+}
+.ed-view { display: none; }
+.lib-panel.lib-editing .lib-browse { display: none; }
+.lib-panel.lib-editing .ed-view { display: flex; }
+
+.lib-btn.lib-btn-on { background: var(--aki-accent-bg); border-color: var(--aki-accent-line); color: #dfe1ff; }
+
+/* ---------- Selection bar (lorebooks and entries) ---------- */
+.lib-selbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 0 0 auto;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--aki-line);
+}
+.lib-selcount { font-weight: 600; white-space: nowrap; }
+.lib-selbtns {
+    display: flex;
+    gap: 6px;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+}
+.lib-selbtns::-webkit-scrollbar { display: none; }
+.lib-selbtns .lib-mini { flex: 0 0 auto; }
+
+/* Selectable lorebook cards */
+.lib-card.lib-picked { border-color: var(--aki-accent); box-shadow: 0 0 0 1px var(--aki-accent); }
+.lib-pick {
+    position: absolute;
+    left: 10px;
+    bottom: 8px;
+    font-size: 1.5em;
+    line-height: 1;
+    color: #fff;
+    text-shadow: 0 1px 5px rgba(0, 0, 0, 0.7);
+}
+.lib-card.lib-picked .lib-pick { color: var(--aki-accent); }
+.lib-selecting .lib-card-actions { display: none; }
+
+/* ---------- Entry editor ---------- */
+.ed-title-wrap { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1 1 auto; }
+.ed-title-wrap .lib-head-text { min-width: 0; }
+#ed_title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.ed-list { display: flex; flex-direction: column; gap: 8px; padding: 2px 2px 16px; }
+.ed-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+    padding: 12px;
+    background: var(--aki-surface);
+    border: 1px solid var(--aki-line);
+    border-radius: 14px;
+    cursor: pointer;
+}
+.ed-row.ed-off .ed-row-title, .ed-row.ed-off .ed-row-prev { opacity: 0.5; }
+.ed-row.ed-picked { border-color: var(--aki-accent); background: var(--aki-surface-2); }
+.ed-pick { flex: 0 0 auto; font-size: 1.35em; color: #55555e; }
+.ed-row.ed-picked .ed-pick { color: var(--aki-accent); }
+.ed-row-body { flex: 1 1 auto; min-width: 0; }
+.ed-row-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ed-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.ed-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 100%;
+    padding: 3px 9px;
+    border-radius: 12px;
+    background: var(--aki-surface-2);
+    border: 1px solid var(--aki-line);
+    color: var(--aki-muted);
+    font-size: 0.75em;
+}
+.ed-chip span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ed-chip-on { background: var(--aki-accent-bg); border-color: var(--aki-accent-line); color: #dfe1ff; }
+.ed-chip-key { color: var(--aki-text); }
+.ed-row-prev {
+    margin-top: 6px;
+    color: var(--aki-muted);
+    font-size: 0.82em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.ed-row-ctrl { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
+.ed-selecting .ed-row-ctrl { display: none; }
+
+/* ---------- Entry form (full screen on phones, centred card on larger screens) ---------- */
+.lib-modal-overlay {
+    box-sizing: border-box;
+    display: none;
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100vh;
+    height: 100dvh;
+    z-index: 99985;
+    background: rgba(0, 0, 0, 0.7);
+    align-items: center;
+    justify-content: center;
+}
+.lib-modal-overlay.ed-open { display: flex; }
+
+.lib-modal {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--aki-sheet);
+    color: var(--aki-text);
+    font-family: var(--mainFontFamily, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
+    font-size: 15px;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.lib-modal, .lib-modal * { box-sizing: border-box; }
+@media (min-width: 720px) {
+    .lib-modal-overlay { padding: 24px; }
+    .lib-modal {
+        width: min(780px, 100%);
+        height: auto;
+        max-height: 100%;
+        border: 1px solid var(--aki-line);
+        border-radius: 22px;
+        padding: 0;
+    }
+}
+.lib-modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex: 0 0 auto;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--aki-line);
+}
+.lib-modal-head h2 { margin: 0; padding: 0; font-size: 1.25em; font-weight: 600; border: none; color: var(--aki-text); }
+.lib-modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding: 4px 18px 20px;
+}
+.lib-modal-foot {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 0 0 auto;
+    padding: 12px 18px;
+    border-top: 1px solid var(--aki-line);
+}
+.ed-spacer { flex: 1 1 auto; }
+.ed-danger { color: #ef8b83; }
+
+.ed-label { display: block; margin: 16px 0 6px; color: var(--aki-muted); font-size: 0.9em; }
+.ed-field {
+    display: block;
+    width: 100%;
+    margin: 0;
+    background: var(--aki-input);
+    color: var(--aki-text);
+    border: 1px solid var(--aki-line);
+    border-radius: 14px;
+    padding: 0 14px;
+    height: 48px;
+    font-family: inherit;
+    font-size: 16px;   /* 16px stops iOS from zooming in when a field is focused */
+    box-shadow: none;
+}
+select.ed-field {
+    padding-right: 40px;
+    -webkit-appearance: none;
+    appearance: none;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%238b8b95' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'><polyline points='6 9 12 15 18 9'/></svg>");
+    background-repeat: no-repeat;
+    background-position: right 14px center;
+}
+.ed-area { height: 220px; min-height: 120px; padding: 12px 14px; resize: vertical; line-height: 1.5; }
+.ed-field:focus { outline: none; border-color: var(--aki-accent-line); }
+.ed-hint { margin-top: 6px; color: var(--aki-muted); font-size: 0.82em; text-align: right; }
+
+.ed-toggles { display: flex; flex-wrap: wrap; gap: 10px 22px; margin-top: 16px; }
+.ed-check { display: inline-flex; align-items: center; gap: 10px; margin: 0; cursor: pointer; }
+.ed-check input { width: 20px; height: 20px; margin: 0; accent-color: var(--aki-accent); }
+
+.ed-adv { margin-top: 18px; border: 1px solid var(--aki-line); border-radius: 14px; padding: 4px 14px 14px; }
+.ed-adv summary { cursor: pointer; padding: 12px 0 4px; color: var(--aki-muted); }
+.ed-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; }
+
+/* ---------- Small screens ---------- */
+@media (max-width: 520px) {
+    .ed-back span { display: none; }
+    .ed-back { width: 42px; padding: 0; }
+    .lib-head-btns #ed_classic span { display: none; }
+    .lib-head-btns #ed_classic { width: 42px; padding: 0; }
+    .ed-row { padding: 10px; gap: 10px; }
+    .ed-row-ctrl { gap: 6px; }
+    .ed-grid { grid-template-columns: minmax(0, 1fr); }
+    .lib-selbar { flex-direction: column; align-items: stretch; gap: 8px; }
+}
