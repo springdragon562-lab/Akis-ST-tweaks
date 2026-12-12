@@ -5,7 +5,8 @@
  *  3. Copy Message: copy icon beside the trash icon (with / without markdown)
  *  4. Character Folders: folder button beside the character search icon
  *  5. Enlarge Avatar: tap a chat avatar to float it, drag / pinch / rotate / close
- *  6. Aki's Lorebook Manager: "Library" button in World Info (folders, covers, search, sort)
+ *  6. Aki's Lorebook Manager: "Library" button in World Info (folders, covers, multi-select,
+ *     built-in entry editor with entry folders)
  * Each feature can be switched on/off in Extensions → Aki's ST Tweaks.
  */
 import { extension_settings, getContext } from "../../../extensions.js";
@@ -35,7 +36,8 @@ function initSettings() {
     root.deleteOptions = Object.assign({ enabled: true }, root.deleteOptions || {});
     root.copyOptions = Object.assign({ enabled: true }, root.copyOptions || {});
     root.avatarZoom = Object.assign({ enabled: true, cx: null, cy: null, w: null, rot: 0 }, root.avatarZoom || {});
-    root.library = Object.assign({ enabled: true, folders: [], assign: {}, sort: "name-asc", perPage: 24 }, root.library || {});
+    root.library = Object.assign({ enabled: true, folders: [], assign: {}, entryFolders: {}, entrySort: "order-desc", sort: "name-asc", perPage: 24 }, root.library || {});
+    if (!root.library.entryFolders || typeof root.library.entryFolders !== "object") root.library.entryFolders = {};
     if (!Array.isArray(root.library.folders)) root.library.folders = [];
     if (!root.library.assign || typeof root.library.assign !== "object") root.library.assign = {};
     root.folders = Object.assign({ enabled: true, hideInList: false, list: [] }, root.folders || {});
@@ -1758,6 +1760,10 @@ const lib = {
     promptResolve: null,
     countsForSort: false,
     buttonNote: false,
+    select: false,           // multi-select mode on
+    picked: new Set(),       // selected lorebook names
+    moveCtx: null,           // what the "move to folder" sheet is moving
+    filtered: [],            // lorebooks matching the current view (for "select all")
 };
 
 /* ---------- Small helpers ---------- */
@@ -1984,7 +1990,8 @@ function libBuildUI() {
 
     const html = `
     <div id="lib_overlay" class="lib-overlay">
-        <div class="lib-panel">
+        <div class="lib-panel" id="lib_panel">
+            <div class="lib-browse" id="lib_browse">
             <div class="lib-head">
                 <div class="lib-head-text">
                     <h2>Library</h2>
@@ -2010,6 +2017,7 @@ function libBuildUI() {
                     <button type="button" class="lib-btn" id="lib_import"><i class="fa-solid fa-file-import"></i><span>Import</span></button>
                     <button type="button" class="lib-btn" id="lib_new_folder"><i class="fa-solid fa-folder-plus"></i><span>New Folder</span></button>
                     <button type="button" class="lib-btn" id="lib_subfolder"><i class="fa-solid fa-sitemap"></i><span>Subfolder</span></button>
+                    <button type="button" class="lib-btn" id="lib_select"><i class="fa-regular fa-square-check"></i><span>Select</span></button>
                 </div>
             </div>
 
@@ -2039,8 +2047,24 @@ function libBuildUI() {
                         </div>
                     </div>
                     <div class="lib-scroll"><div class="lib-grid" id="lib_grid"></div></div>
+                    <div class="lib-selbar sn-hidden" id="lib_selbar">
+                        <span class="lib-selcount" id="lib_selcount">0 selected</span>
+                        <div class="lib-selbtns">
+                            <button type="button" class="lib-mini" data-bulk="all"><i class="fa-solid fa-check-double"></i><span>All</span></button>
+                            <button type="button" class="lib-mini" data-bulk="clear"><i class="fa-solid fa-xmark"></i><span>Clear</span></button>
+                            <button type="button" class="lib-mini" data-bulk="move"><i class="fa-solid fa-folder-open"></i><span>Move</span></button>
+                            <button type="button" class="lib-mini" data-bulk="activate"><i class="fa-solid fa-bolt"></i><span>Activate</span></button>
+                            <button type="button" class="lib-mini" data-bulk="deactivate"><i class="fa-solid fa-toggle-off"></i><span>Deactivate</span></button>
+                            <button type="button" class="lib-mini" data-bulk="dup"><i class="fa-solid fa-copy"></i><span>Duplicate</span></button>
+                            <button type="button" class="lib-mini" data-bulk="export"><i class="fa-solid fa-file-export"></i><span>Export</span></button>
+                            <button type="button" class="lib-mini" data-bulk="delete"><i class="fa-solid fa-trash"></i><span>Delete</span></button>
+                        </div>
+                    </div>
                 </section>
             </div>
+
+            </div>
+            ${edViewHtml()}
 
             <input type="file" id="lib_import_file" accept=".json,.png" multiple hidden />
             <input type="file" id="lib_cover_file" accept="image/*" hidden />
@@ -2082,7 +2106,9 @@ function libBuildUI() {
     $("body").append(html);
 
     // Same trick as the folder sheets: keep taps from reaching SillyTavern's "click outside" handlers
-    $("#lib_overlay, #lib_sheet_overlay, #lib_move_overlay, #lib_prompt_overlay").on(
+    $("body").append(edModalHtml());
+
+    $("#lib_overlay, #lib_sheet_overlay, #lib_move_overlay, #lib_prompt_overlay, #ed_entry_overlay").on(
         "click mousedown mouseup pointerdown pointerup",
         e => e.stopPropagation()
     );
@@ -2120,7 +2146,8 @@ function libCardEl(name) {
     const active = lib.active.has(name);
     const card = $("<div class='lib-card' draggable='true'>")
         .attr("data-name", name)
-        .toggleClass("lib-card-active", active);
+        .toggleClass("lib-card-active", active)
+        .toggleClass("lib-picked", lib.picked.has(name));
 
     const cover = $("<div class='lib-cover'>");
     const url = lib.covers[name];
@@ -2134,6 +2161,9 @@ function libCardEl(name) {
         )
     );
     if (active) cover.append("<span class='lib-active-chip'><i class='fa-solid fa-bolt'></i> Active</span>");
+    if (lib.select) {
+        cover.append($("<span class='lib-pick'>").append($("<i>").attr("class", lib.picked.has(name) ? "fa-solid fa-square-check" : "fa-regular fa-square")));
+    }
 
     const body = $("<div class='lib-card-body'>");
     body.append(
@@ -2175,6 +2205,7 @@ function libRender() {
     }
 
     const all = libFiltered(sort);
+    lib.filtered = all;
     const pages = Math.max(1, Math.ceil(all.length / perPage));
     lib.page = Math.min(Math.max(1, lib.page), pages);
     const slice = all.slice((lib.page - 1) * perPage, lib.page * perPage);
@@ -2197,6 +2228,7 @@ function libRender() {
         slice.forEach(n => grid.append(libCardEl(n)));
         libLoadCounts(slice);
     }
+    libUpdateSelBar();
 }
 
 async function libReload(keepCounts = true) {
@@ -2218,6 +2250,9 @@ async function libOpen() {
     lib.nav = "all";
     lib.page = 1;
     lib.search = "";
+    lib.select = false;
+    lib.picked.clear();
+    $("#lib_panel").removeClass("lib-editing");
     $("#lib_search").val("");
     $("#lib_overlay").addClass("lib-open");
     $("#lib_grid").empty().append($("<div class='lib-empty'>").text("Loading lorebooks…"));
@@ -2226,6 +2261,7 @@ async function libOpen() {
 }
 
 function libClose() {
+    edDiscardUi();
     $("#lib_overlay").removeClass("lib-open");
     closeOverlay("#lib_sheet_overlay");
     closeOverlay("#lib_move_overlay");
@@ -2336,31 +2372,44 @@ async function libImportFiles(files) {
     toast("success", `Imported ${ok} lorebook${ok === 1 ? "" : "s"}`, "Library");
 }
 
-function libUniqueName(base) {
-    let n = `${base} copy`;
+async function libDuplicateCore(name, taken) {
+    let copyName = `${name} copy`;
     let i = 2;
-    while (lib.names.includes(n)) n = `${base} copy ${i++}`;
-    return n;
+    while (taken.has(copyName)) copyName = `${name} copy ${i++}`;
+    const data = await (await libApi("/api/worldinfo/get", { name })).json();
+    await libApi("/api/worldinfo/edit", { name: copyName, data });
+    taken.add(copyName);
+    return copyName;
+}
+
+async function libDuplicateMany(names) {
+    const taken = new Set(lib.names);
+    const made = [];
+    for (const name of names) {
+        try {
+            made.push([name, await libDuplicateCore(name, taken)]);
+        } catch (error) {
+            console.error(`[${extensionName}] Duplicate failed for ${name}:`, error);
+        }
+    }
+    if (!made.length) {
+        toast("error", "Couldn't duplicate.", "Library");
+        return;
+    }
+    await libUpdateStList();
+    const s = libSettings();
+    made.forEach(([src, copy]) => {
+        if (s.assign[src]) s.assign[copy] = s.assign[src];
+        if (s.entryFolders[src]) s.entryFolders[copy] = JSON.parse(JSON.stringify(s.entryFolders[src]));
+        if (lib.counts.has(src)) lib.counts.set(copy, lib.counts.get(src));
+    });
+    save();
+    await libReload();
+    toast("success", `Duplicated ${made.length} lorebook${made.length === 1 ? "" : "s"}`, "Library");
 }
 
 async function libDuplicate(name) {
-    try {
-        const copyName = libUniqueName(name);
-        const data = await (await libApi("/api/worldinfo/get", { name })).json();
-        await libApi("/api/worldinfo/edit", { name: copyName, data });
-        await libUpdateStList();
-        const before = new Set(lib.names);
-        await libReload();
-        const created = lib.names.find(n => !before.has(n)) || copyName;
-        const fid = libFolderOf(name);
-        if (fid) libAssign(created, fid);
-        if (lib.counts.has(name)) lib.counts.set(created, lib.counts.get(name));
-        libRender();
-        toast("success", `Duplicated as ${libPretty(created)}`, "Library");
-    } catch (error) {
-        console.error(`[${extensionName}] Duplicate failed:`, error);
-        toast("error", "Couldn't duplicate the lorebook.", "Library");
-    }
+    return libDuplicateMany([name]);
 }
 
 async function libRename(name) {
@@ -2383,10 +2432,10 @@ async function libRename(name) {
         await libReload();
         const created = lib.names.find(n => !before.has(n)) || newName;
 
-        // carry over folder, cover and active state
-        const fid = libSettings().assign[name];
-        delete libSettings().assign[name];
-        if (fid) libSettings().assign[created] = fid;
+        // carry over folder, entry folders, cover and active state
+        const s = libSettings();
+        if (s.assign[name]) { s.assign[created] = s.assign[name]; delete s.assign[name]; }
+        if (s.entryFolders[name]) { s.entryFolders[created] = s.entryFolders[name]; delete s.entryFolders[name]; }
         save();
         if (lib.covers[name]) {
             lib.covers[created] = lib.covers[name];
@@ -2423,25 +2472,46 @@ async function libExport(name) {
     }
 }
 
-async function libDelete(name) {
-    if (!window.confirm(`Delete the lorebook “${libPretty(name)}”? This can't be undone.`)) return;
-    try {
-        if (lib.active.has(name)) libSetActive(name, false);
-        await libApi("/api/worldinfo/delete", { name });
-        await libUpdateStList();
-        delete libSettings().assign[name];
-        save();
-        if (lib.covers[name]) {
-            delete lib.covers[name];
-            libCoversSave();
-        }
-        lib.counts.delete(name);
-        await libReload();
-        toast("success", "Lorebook deleted", "Library");
-    } catch (error) {
-        console.error(`[${extensionName}] Delete failed:`, error);
-        toast("error", "Couldn't delete the lorebook.", "Library");
+async function libExportMany(names) {
+    if (names.length > 1) {
+        toast("info", "Exporting one file per lorebook. If your browser asks, allow multiple downloads.", "Library");
     }
+    for (let i = 0; i < names.length; i++) {
+        await libExport(names[i]);
+        if (i < names.length - 1) await new Promise(r => setTimeout(r, 450));
+    }
+}
+
+async function libDeleteMany(names) {
+    const label = names.length === 1 ? `the lorebook “${libPretty(names[0])}”` : `${names.length} lorebooks`;
+    if (!window.confirm(`Delete ${label}? This can't be undone.`)) return;
+
+    const s = libSettings();
+    let ok = 0;
+    for (const name of names) {
+        try {
+            if (lib.active.has(name)) libSetActive(name, false);
+            await libApi("/api/worldinfo/delete", { name });
+            delete s.assign[name];
+            delete s.entryFolders[name];
+            delete lib.covers[name];
+            lib.counts.delete(name);
+            lib.picked.delete(name);
+            ok++;
+        } catch (error) {
+            console.error(`[${extensionName}] Delete failed for ${name}:`, error);
+        }
+    }
+    save();
+    libCoversSave();
+    await libUpdateStList();
+    await libReload();
+    if (ok) toast("success", `Deleted ${ok} lorebook${ok === 1 ? "" : "s"}`, "Library");
+    else toast("error", "Couldn't delete.", "Library");
+}
+
+async function libDelete(name) {
+    return libDeleteMany([name]);
 }
 
 /* ---------- Covers ---------- */
@@ -2534,7 +2604,8 @@ function libOpenSheet(name) {
     $("#lib_sheet_sub").text(`${libCountText(name)} · ${libFolderLabel(name)}`);
 
     const rows = [
-        ["fa-pen-to-square", "Open in World Info editor", "edit"],
+        ["fa-pen-to-square", "Edit entries", "edit"],
+        ["fa-up-right-from-square", "Open in SillyTavern's classic editor", "classic"],
         [active ? "fa-toggle-on" : "fa-toggle-off", active ? "Deactivate (global)" : "Activate (global)", "toggle"],
         ["fa-folder-open", "Move to folder…", "move"],
         ["fa-image", hasCover ? "Change cover image" : "Set cover image", "cover"],
@@ -2562,10 +2633,11 @@ function libOpenSheet(name) {
     openOverlay("#lib_sheet_overlay");
 }
 
-function libOpenMove(name) {
-    lib.moveName = name;
-    const current = libFolderOf(name);
-    $("#lib_move_sub").text(libPretty(name));
+// Shared "move to folder" sheet (used for lorebooks here and for entries in the editor)
+// current: folder id, null for "No Folder", undefined when the selection is mixed
+function libShowMove(sub, flat, current, ctx) {
+    lib.moveCtx = ctx;
+    $("#lib_move_sub").text(sub);
 
     const list = $("#lib_move_list").empty();
     const row = (id, label, depth, on) => {
@@ -2581,12 +2653,23 @@ function libOpenMove(name) {
                 )
         );
     };
-    row("", "No Folder", 0, !current);
-    libFlatFolders().forEach(({ folder, depth }) => row(folder.id, folder.name, depth, folder.id === current));
-    if (!libFolders().length) {
+    row("", "No Folder", 0, current === null);
+    flat.forEach(({ folder, depth }) => row(folder.id, folder.name, depth, folder.id === current));
+    if (!flat.length) {
         list.append($("<div class='sn-empty'>").text("No folders yet. Close this and tap “New Folder”."));
     }
     openOverlay("#lib_move_overlay");
+}
+
+function libOpenMove(target) {
+    const names = Array.isArray(target) ? target : [target];
+    const current = names.length === 1 ? libFolderOf(names[0]) : undefined;
+    libShowMove(
+        names.length === 1 ? libPretty(names[0]) : `${names.length} lorebooks`,
+        libFlatFolders(),
+        current,
+        { type: "books", names }
+    );
 }
 
 /* ---------- Events ---------- */
@@ -2656,22 +2739,28 @@ function libBind() {
     const nameOf = el => String($(el).closest(".lib-card").attr("data-name"));
     $("#lib_grid").on("click", ".lib-badge", function (e) {
         e.stopPropagation();
+        if (lib.select) return libTogglePick(nameOf(this));
         libOpenMove(nameOf(this));
     });
     $("#lib_grid").on("click", ".lib-q-edit", function (e) {
         e.stopPropagation();
-        libOpenInEditor(nameOf(this));
+        if (lib.select) return libTogglePick(nameOf(this));
+        edOpen(nameOf(this));
     });
     $("#lib_grid").on("click", ".lib-q-active", function (e) {
         e.stopPropagation();
+        if (lib.select) return libTogglePick(nameOf(this));
         libToggleActive(nameOf(this));
     });
     $("#lib_grid").on("click", ".lib-q-more", function (e) {
         e.stopPropagation();
+        if (lib.select) return libTogglePick(nameOf(this));
         libOpenSheet(nameOf(this));
     });
     $("#lib_grid").on("click", ".lib-card", function () {
-        libOpenSheet(String($(this).attr("data-name")));
+        const name = String($(this).attr("data-name"));
+        if (lib.select) libTogglePick(name);
+        else libOpenSheet(name);
     });
 
     // Drag a card onto a folder (desktop / tablet)
@@ -2710,7 +2799,8 @@ function libBind() {
         const act = String($(this).attr("data-act"));
         closeOverlay("#lib_sheet_overlay");
         if (!name) return;
-        if (act === "edit") await libOpenInEditor(name);
+        if (act === "edit") await edOpen(name);
+        else if (act === "classic") await libOpenInEditor(name);
         else if (act === "toggle") libToggleActive(name);
         else if (act === "move") libOpenMove(name);
         else if (act === "cover") libPickCover(name);
@@ -2725,10 +2815,18 @@ function libBind() {
     $("#lib_move_overlay").on("click", e => { if (e.target.id === "lib_move_overlay") closeOverlay("#lib_move_overlay"); });
     $("#lib_move_handle, #lib_move_close").on("click", () => closeOverlay("#lib_move_overlay"));
     $("#lib_move_list").on("click", ".lib-move-row", function () {
-        const id = String($(this).attr("data-id") || "");
-        if (lib.moveName) libAssign(lib.moveName, id || null);
+        const id = String($(this).attr("data-id") || "") || null;
+        const ctx = lib.moveCtx;
         closeOverlay("#lib_move_overlay");
-        libRender();
+        if (!ctx) return;
+        if (ctx.type === "books") {
+            const a = libSettings().assign;
+            ctx.names.forEach(n => { if (id) a[n] = id; else delete a[n]; });
+            save();
+            libRender();
+        } else if (ctx.type === "entries") {
+            edMoveEntries(ctx.uids, id);
+        }
     });
 
     // Name prompt
@@ -2748,8 +2846,13 @@ function libBind() {
         if ($("#lib_prompt_overlay").hasClass("sn-open")) libPromptDone(null);
         else if ($("#lib_move_overlay").hasClass("sn-open")) closeOverlay("#lib_move_overlay");
         else if ($("#lib_sheet_overlay").hasClass("sn-open")) closeOverlay("#lib_sheet_overlay");
+        else if ($("#ed_entry_overlay").hasClass("ed-open")) edCloseEntry();
+        else if ($("#lib_panel").hasClass("lib-editing")) edBack();
         else if ($("#lib_overlay").hasClass("lib-open")) libClose();
     });
+
+    libBindSelect();
+    edBind();
 
     $(document).on("click", "#aki_library_btn, #option_aki_library", e => {
         e.preventDefault();
@@ -2831,6 +2934,1078 @@ function initLibrary() {
         }, 800);
     }
     libRefreshEnabled();
+}
+
+/* ================================================================== */
+/* Multi-select for lorebooks                                          */
+/* ================================================================== */
+
+function libPickedList() {
+    return lib.names.filter(n => lib.picked.has(n));
+}
+
+function libUpdateSelBar() {
+    lib.picked.forEach(n => { if (!lib.names.includes(n)) lib.picked.delete(n); });
+    $("#lib_panel").toggleClass("lib-selecting", lib.select);
+    $("#lib_select").toggleClass("lib-btn-on", lib.select).find("span").text(lib.select ? "Done" : "Select");
+    $("#lib_selbar").toggleClass("sn-hidden", !lib.select);
+    $("#lib_selcount").text(`${lib.picked.size} selected`);
+    $("#lib_selbar [data-bulk]").each(function () {
+        const needs = !["all", "clear"].includes(String($(this).attr("data-bulk")));
+        $(this).prop("disabled", needs && lib.picked.size === 0);
+    });
+}
+
+function libToggleSelectMode() {
+    lib.select = !lib.select;
+    if (!lib.select) lib.picked.clear();
+    libRender();
+}
+
+function libTogglePick(name) {
+    if (lib.picked.has(name)) lib.picked.delete(name);
+    else lib.picked.add(name);
+    const on = lib.picked.has(name);
+    $("#lib_grid .lib-card").each(function () {
+        if ($(this).attr("data-name") === name) {
+            $(this).toggleClass("lib-picked", on);
+            $(this).find(".lib-pick i").attr("class", on ? "fa-solid fa-square-check" : "fa-regular fa-square");
+        }
+    });
+    libUpdateSelBar();
+}
+
+async function libBulk(act) {
+    if (act === "all") {
+        (lib.filtered || []).forEach(n => lib.picked.add(n));
+        libRender();
+        return;
+    }
+    if (act === "clear") {
+        lib.picked.clear();
+        libRender();
+        return;
+    }
+    const names = libPickedList();
+    if (!names.length) return;
+
+    if (act === "move") return libOpenMove(names);
+    if (act === "activate" || act === "deactivate") {
+        let ok = 0;
+        names.forEach(n => { if (libSetActive(n, act === "activate")) ok++; });
+        toast("info", `${ok} lorebook${ok === 1 ? "" : "s"} ${act === "activate" ? "activated" : "deactivated"}`, "Library");
+        libRender();
+        return;
+    }
+    if (act === "dup") {
+        await libDuplicateMany(names);
+        lib.picked.clear();
+        libRender();
+        return;
+    }
+    if (act === "export") return libExportMany(names);
+    if (act === "delete") {
+        await libDeleteMany(names);
+        lib.picked.clear();
+        libRender();
+    }
+}
+
+function libBindSelect() {
+    $("#lib_select").on("click", libToggleSelectMode);
+    $("#lib_selbar").on("click", "[data-bulk]", function () {
+        libBulk(String($(this).attr("data-bulk")));
+    });
+}
+
+/* ================================================================== */
+/* Entry editor (replaces SillyTavern's cramped panel)                 */
+/* ================================================================== */
+/* Entries live in the lorebook file exactly as SillyTavern expects them.
+ * The folders / subfolders you create for entries are stored by this extension
+ * (so they are not part of the lorebook file and are not included in exports).
+ */
+
+const ED_POSITIONS = [[0, "↑Char"], [1, "↓Char"], [2, "↑AN"], [3, "↓AN"], [4, "@Depth"], [5, "↑EM"], [6, "↓EM"]];
+const ED_LOGIC = [[0, "AND ANY"], [1, "NOT ALL"], [2, "NOT ANY"], [3, "AND ALL"]];
+const ED_SORTS = [
+    ["order-desc", "Order: high to low"],
+    ["order-asc", "Order: low to high"],
+    ["title", "Title A-Z"],
+    ["new", "Newest first"],
+    ["old", "Oldest first"],
+];
+const ED_PER_PAGE = 50;
+
+const ed = {
+    name: null,
+    data: null,
+    dirty: false,
+    saving: false,
+    again: false,
+    timer: 0,
+    nav: "all",          // all | none | f:<folderId>
+    search: "",
+    page: 1,
+    select: false,
+    picked: new Set(),   // entry uids
+    filtered: [],
+    draft: null,
+    isNew: false,
+};
+
+/* ---------- Pure helpers ---------- */
+
+const edIntOr = (v, d) => {
+    const n = parseInt(v, 10);
+    return Number.isFinite(n) ? n : d;
+};
+
+function edSplitKeys(v) {
+    return String(v || "").split(",").map(s => s.trim()).filter(Boolean);
+}
+
+function edKeys(e) {
+    if (Array.isArray(e.key)) return e.key.map(String);
+    return edSplitKeys(e.key);
+}
+
+function edTitle(e) {
+    const c = String(e.comment || "").trim();
+    if (c) return c;
+    const k = edKeys(e);
+    return k.length ? k.slice(0, 2).join(", ") : "(untitled)";
+}
+
+function edPosLabel(p) {
+    const found = ED_POSITIONS.find(x => x[0] === Number(p));
+    if (found) return found[1];
+    return Number(p) === 7 ? "Outlet" : `Pos ${p}`;
+}
+
+function edTri(v) {
+    return v === true ? "true" : v === false ? "false" : "";
+}
+
+function edUntri(v) {
+    return v === "true" ? true : v === "false" ? false : null;
+}
+
+function edDefaultEntry(uid, displayIndex) {
+    return {
+        uid,
+        key: [],
+        keysecondary: [],
+        comment: "",
+        content: "",
+        constant: false,
+        vectorized: false,
+        selective: true,
+        selectiveLogic: 0,
+        addMemo: true,
+        order: 100,
+        position: 0,
+        disable: false,
+        ignoreBudget: false,
+        excludeRecursion: false,
+        preventRecursion: false,
+        matchPersonaDescription: false,
+        matchCharacterDescription: false,
+        matchCharacterPersonality: false,
+        matchCharacterDepthPrompt: false,
+        matchScenario: false,
+        matchCreatorNotes: false,
+        delayUntilRecursion: 0,
+        probability: 100,
+        useProbability: true,
+        depth: 4,
+        outletName: "",
+        group: "",
+        groupOverride: false,
+        groupWeight: 100,
+        scanDepth: null,
+        caseSensitive: null,
+        matchWholeWords: null,
+        useGroupScoring: null,
+        automationId: "",
+        role: 0,
+        sticky: null,
+        cooldown: null,
+        delay: null,
+        triggers: [],
+        displayIndex: displayIndex || 0,
+    };
+}
+
+// Writes the form values (plain strings) into an entry object
+function edApplyForm(draft, f) {
+    draft.comment = String(f.comment || "").trim();
+    draft.disable = !f.active;
+    draft.constant = !!f.constant;
+    draft.key = edSplitKeys(f.keys);
+    draft.keysecondary = edSplitKeys(f.keys2);
+    draft.selectiveLogic = edIntOr(f.logic, 0);
+    draft.content = String(f.content || "");
+    draft.position = edIntOr(f.position, 0);
+    draft.depth = Math.max(0, edIntOr(f.depth, 4));
+    draft.order = edIntOr(f.order, 100);
+    draft.probability = Math.min(100, Math.max(0, edIntOr(f.probability, 100)));
+    draft.useProbability = true;
+    const sd = String(f.scanDepth || "").trim();
+    draft.scanDepth = sd === "" ? null : Math.max(0, edIntOr(sd, 0));
+    draft.caseSensitive = edUntri(f.caseSensitive);
+    draft.matchWholeWords = edUntri(f.wholeWords);
+    draft.group = String(f.group || "").trim();
+    return draft;
+}
+
+/* ---------- Entry folder store (kept by this extension, per lorebook) ---------- */
+
+function edStore(create) {
+    const all = libSettings().entryFolders;
+    if (!all[ed.name] && create) all[ed.name] = { folders: [], assign: {} };
+    return all[ed.name] || { folders: [], assign: {} };
+}
+
+const edFolders = () => edStore(false).folders;
+const edFolderById = id => edFolders().find(f => f.id === id);
+
+function edChildren(parent) {
+    return edFolders()
+        .filter(f => (f.parent || null) === parent)
+        .sort((a, b) => libCompare(a.name, b.name));
+}
+
+function edDescendants(id) {
+    const out = new Set([id]);
+    const walk = parent => edFolders().forEach(f => {
+        if (f.parent === parent && !out.has(f.id)) {
+            out.add(f.id);
+            walk(f.id);
+        }
+    });
+    walk(id);
+    return out;
+}
+
+function edFolderPath(id) {
+    const parts = [];
+    let f = edFolderById(id);
+    let guard = 0;
+    while (f && guard++ < 25) {
+        parts.unshift(f.name);
+        f = f.parent ? edFolderById(f.parent) : null;
+    }
+    return parts.join(" / ");
+}
+
+function edFlat() {
+    const out = [];
+    const walk = (parent, depth) => edChildren(parent).forEach(f => {
+        out.push({ folder: f, depth });
+        walk(f.id, depth + 1);
+    });
+    walk(null, 0);
+    return out;
+}
+
+function edFolderOf(uid) {
+    const id = edStore(false).assign[uid];
+    return id && edFolderById(id) ? id : null;
+}
+
+function edAssign(uids, folderId) {
+    const s = edStore(true);
+    uids.forEach(u => {
+        if (folderId) s.assign[u] = folderId;
+        else delete s.assign[u];
+    });
+    save();
+}
+
+/* ---------- Entries ---------- */
+
+const edAll = () => Object.values((ed.data && ed.data.entries) || {});
+
+function edNewUid() {
+    const ids = edAll().map(e => Number(e.uid)).filter(Number.isFinite);
+    return ids.length ? Math.max(...ids) + 1 : 0;
+}
+
+function edFiltered() {
+    const q = ed.search.trim().toLowerCase();
+    let list = edAll();
+
+    if (ed.nav === "none") {
+        list = list.filter(e => !edFolderOf(e.uid));
+    } else if (ed.nav.startsWith("f:")) {
+        const ids = edDescendants(ed.nav.slice(2));
+        list = list.filter(e => ids.has(edFolderOf(e.uid)));
+    }
+
+    if (q) {
+        list = list.filter(e =>
+            edTitle(e).toLowerCase().includes(q) ||
+            edKeys(e).join(" ").toLowerCase().includes(q) ||
+            String(e.content || "").toLowerCase().includes(q) ||
+            (edFolderOf(e.uid) ? edFolderPath(edFolderOf(e.uid)).toLowerCase().includes(q) : false)
+        );
+    }
+
+    const sort = ED_SORTS.some(x => x[0] === libSettings().entrySort) ? libSettings().entrySort : "order-desc";
+    const num = v => (Number.isFinite(Number(v)) ? Number(v) : 0);
+    list.sort((a, b) => {
+        if (sort === "order-asc") return num(a.order) - num(b.order) || num(a.uid) - num(b.uid);
+        if (sort === "title") return libCompare(edTitle(a), edTitle(b));
+        if (sort === "new") return num(b.uid) - num(a.uid);
+        if (sort === "old") return num(a.uid) - num(b.uid);
+        return num(b.order) - num(a.order) || num(a.uid) - num(b.uid);
+    });
+    return list;
+}
+
+/* ---------- Saving (automatic, with a visible status) ---------- */
+
+function edStatus() {
+    const label = ed.saving ? "Saving…" : ed.dirty ? "Save" : "Saved";
+    $("#ed_save_label").text(label);
+    $("#ed_save").toggleClass("lib-btn-on", ed.dirty || ed.saving);
+}
+
+async function edWrite(name, data) {
+    await libApi("/api/worldinfo/edit", { name, data });
+    // Make SillyTavern pick up the change if it already has this lorebook cached
+    try { if (WI.worldInfoCache && typeof WI.worldInfoCache.delete === "function") WI.worldInfoCache.delete(name); } catch (e) { /* ignore */ }
+    try {
+        const ev = ST.event_types && ST.event_types.WORLDINFO_UPDATED;
+        if (ev && ST.eventSource) await ST.eventSource.emit(ev, name, data);
+    } catch (e) { /* ignore */ }
+}
+
+async function edSave() {
+    clearTimeout(ed.timer);
+    if (!ed.data || !ed.dirty) return true;
+    if (ed.saving) {
+        ed.again = true;
+        return true;
+    }
+    ed.saving = true;
+    ed.dirty = false;
+    edStatus();
+    try {
+        await edWrite(ed.name, ed.data);
+        lib.counts.set(ed.name, edAll().length);
+    } catch (error) {
+        console.error(`[${extensionName}] Saving entries failed:`, error);
+        ed.dirty = true;
+        ed.saving = false;
+        edStatus();
+        toast("error", "Couldn't save your changes. They are still on screen, try Save again.", "Library");
+        return false;
+    }
+    ed.saving = false;
+    if (ed.again || ed.dirty) {
+        ed.again = false;
+        return edSave();
+    }
+    edStatus();
+    return true;
+}
+
+function edTouch() {
+    ed.dirty = true;
+    edStatus();
+    clearTimeout(ed.timer);
+    ed.timer = setTimeout(edSave, 700);
+}
+
+/* ---------- Markup ---------- */
+
+function edViewHtml() {
+    const sortOpts = ED_SORTS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("");
+    return `
+    <div class="ed-view" id="ed_view">
+        <div class="lib-head">
+            <div class="ed-title-wrap">
+                <button type="button" class="lib-btn ed-back" id="ed_back"><i class="fa-solid fa-arrow-left"></i><span>Library</span></button>
+                <div class="lib-head-text">
+                    <h2 id="ed_title">Lorebook</h2>
+                    <p id="ed_sub"></p>
+                </div>
+            </div>
+            <div class="lib-head-btns">
+                <button type="button" class="lib-btn" id="ed_classic" title="Open in SillyTavern's classic editor"><i class="fa-solid fa-up-right-from-square"></i><span>Classic</span></button>
+                <button type="button" class="lib-btn" id="ed_save"><i class="fa-solid fa-floppy-disk"></i><span id="ed_save_label">Saved</span></button>
+            </div>
+        </div>
+
+        <div class="lib-tools">
+            <div class="lib-search">
+                <i class="fa-solid fa-magnifying-glass"></i>
+                <input type="text" id="ed_search" placeholder="Search entries, keywords or content" autocomplete="off" />
+            </div>
+            <div class="lib-selects">
+                <select id="ed_sort">${sortOpts}</select>
+            </div>
+            <div class="lib-actions">
+                <button type="button" class="lib-btn lib-btn-on" id="ed_add"><i class="fa-solid fa-plus"></i><span>Add Entry</span></button>
+                <button type="button" class="lib-btn" id="ed_select"><i class="fa-regular fa-square-check"></i><span>Select</span></button>
+                <button type="button" class="lib-btn" id="ed_new_folder"><i class="fa-solid fa-folder-plus"></i><span>New Folder</span></button>
+                <button type="button" class="lib-btn" id="ed_subfolder"><i class="fa-solid fa-sitemap"></i><span>Subfolder</span></button>
+            </div>
+        </div>
+
+        <div class="lib-body">
+            <aside class="lib-side">
+                <div class="lib-side-head">
+                    <h3>Entry folders</h3>
+                    <p>Drag entries here, or choose a folder inside each entry.</p>
+                </div>
+                <div class="lib-nav" id="ed_nav"></div>
+            </aside>
+
+            <section class="lib-main">
+                <div class="lib-main-head">
+                    <div class="lib-main-title">
+                        <span id="ed_list_title">All entries</span>
+                        <span id="ed_folder_btns" class="lib-folder-btns sn-hidden">
+                            <button type="button" class="lib-mini" id="ed_folder_rename"><i class="fa-solid fa-pen"></i><span>Rename</span></button>
+                            <button type="button" class="lib-mini" id="ed_folder_delete"><i class="fa-solid fa-trash"></i><span>Delete</span></button>
+                        </span>
+                    </div>
+                    <div class="lib-pager">
+                        <span id="ed_count" class="lib-count"></span>
+                        <button type="button" class="lib-mini lib-icon" id="ed_prev" title="Previous page"><i class="fa-solid fa-chevron-left"></i></button>
+                        <span id="ed_page" class="lib-page"></span>
+                        <button type="button" class="lib-mini lib-icon" id="ed_next" title="Next page"><i class="fa-solid fa-chevron-right"></i></button>
+                    </div>
+                </div>
+                <div class="lib-scroll"><div class="ed-list" id="ed_list"></div></div>
+                <div class="lib-selbar sn-hidden" id="ed_selbar">
+                    <span class="lib-selcount" id="ed_selcount">0 selected</span>
+                    <div class="lib-selbtns">
+                        <button type="button" class="lib-mini" data-ebulk="all"><i class="fa-solid fa-check-double"></i><span>All</span></button>
+                        <button type="button" class="lib-mini" data-ebulk="clear"><i class="fa-solid fa-xmark"></i><span>Clear</span></button>
+                        <button type="button" class="lib-mini" data-ebulk="move"><i class="fa-solid fa-folder-open"></i><span>Move</span></button>
+                        <button type="button" class="lib-mini" data-ebulk="on"><i class="fa-solid fa-toggle-on"></i><span>Enable</span></button>
+                        <button type="button" class="lib-mini" data-ebulk="off"><i class="fa-solid fa-toggle-off"></i><span>Disable</span></button>
+                        <button type="button" class="lib-mini" data-ebulk="dup"><i class="fa-solid fa-copy"></i><span>Duplicate</span></button>
+                        <button type="button" class="lib-mini" data-ebulk="delete"><i class="fa-solid fa-trash"></i><span>Delete</span></button>
+                    </div>
+                </div>
+            </section>
+        </div>
+    </div>`;
+}
+
+function edModalHtml() {
+    const posOpts = ED_POSITIONS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("");
+    const logicOpts = ED_LOGIC.map(([v, t]) => `<option value="${v}">${t}</option>`).join("");
+    const tri = `<option value="">Default</option><option value="true">Yes</option><option value="false">No</option>`;
+    return `
+    <div id="ed_entry_overlay" class="lib-modal-overlay">
+        <div class="lib-modal">
+            <div class="lib-modal-head">
+                <h2 id="ed_entry_title">Entry</h2>
+                <button type="button" class="lib-mini lib-icon" id="ed_entry_x" title="Close"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="lib-modal-body">
+                <label class="ed-label" for="ed_f_comment">Title</label>
+                <input type="text" id="ed_f_comment" class="ed-field" placeholder="A name for this entry" autocomplete="off" />
+
+                <label class="ed-label" for="ed_f_folder">Folder</label>
+                <select id="ed_f_folder" class="ed-field"></select>
+
+                <div class="ed-toggles">
+                    <label class="ed-check"><input type="checkbox" id="ed_f_active" /> <span>Active</span></label>
+                    <label class="ed-check"><input type="checkbox" id="ed_f_constant" /> <span>Always on</span></label>
+                </div>
+
+                <label class="ed-label" for="ed_f_keys">Keywords</label>
+                <input type="text" id="ed_f_keys" class="ed-field" placeholder="comma, separated, keywords" autocomplete="off" />
+
+                <label class="ed-label" for="ed_f_content">Content</label>
+                <textarea id="ed_f_content" class="ed-field ed-area" placeholder="What the AI should know when a keyword shows up"></textarea>
+                <div class="ed-hint" id="ed_f_chars"></div>
+
+                <details class="ed-adv">
+                    <summary>Advanced</summary>
+                    <div class="ed-grid">
+                        <div>
+                            <label class="ed-label" for="ed_f_keys2">Secondary keywords</label>
+                            <input type="text" id="ed_f_keys2" class="ed-field" placeholder="optional filter" autocomplete="off" />
+                        </div>
+                        <div>
+                            <label class="ed-label" for="ed_f_logic">Secondary logic</label>
+                            <select id="ed_f_logic" class="ed-field">${logicOpts}</select>
+                        </div>
+                        <div>
+                            <label class="ed-label" for="ed_f_position">Position</label>
+                            <select id="ed_f_position" class="ed-field">${posOpts}</select>
+                        </div>
+                        <div id="ed_f_depth_wrap">
+                            <label class="ed-label" for="ed_f_depth">Depth</label>
+                            <input type="number" id="ed_f_depth" class="ed-field" inputmode="numeric" />
+                        </div>
+                        <div>
+                            <label class="ed-label" for="ed_f_order">Order</label>
+                            <input type="number" id="ed_f_order" class="ed-field" inputmode="numeric" />
+                        </div>
+                        <div>
+                            <label class="ed-label" for="ed_f_prob">Probability %</label>
+                            <input type="number" id="ed_f_prob" class="ed-field" inputmode="numeric" min="0" max="100" />
+                        </div>
+                        <div>
+                            <label class="ed-label" for="ed_f_scan">Scan depth</label>
+                            <input type="number" id="ed_f_scan" class="ed-field" inputmode="numeric" placeholder="default" />
+                        </div>
+                        <div>
+                            <label class="ed-label" for="ed_f_group">Inclusion group</label>
+                            <input type="text" id="ed_f_group" class="ed-field" autocomplete="off" />
+                        </div>
+                        <div>
+                            <label class="ed-label" for="ed_f_case">Case sensitive</label>
+                            <select id="ed_f_case" class="ed-field">${tri}</select>
+                        </div>
+                        <div>
+                            <label class="ed-label" for="ed_f_whole">Whole words</label>
+                            <select id="ed_f_whole" class="ed-field">${tri}</select>
+                        </div>
+                    </div>
+                </details>
+            </div>
+            <div class="lib-modal-foot">
+                <button type="button" class="lib-btn ed-danger" id="ed_entry_delete"><i class="fa-solid fa-trash"></i><span>Delete</span></button>
+                <span class="ed-spacer"></span>
+                <button type="button" class="lib-btn" id="ed_entry_cancel">Cancel</button>
+                <button type="button" class="lib-btn lib-btn-on" id="ed_entry_save"><i class="fa-solid fa-check"></i><span>Done</span></button>
+            </div>
+        </div>
+    </div>`;
+}
+
+/* ---------- Rendering ---------- */
+
+function edRenderNav() {
+    const all = edAll();
+    const none = all.filter(e => !edFolderOf(e.uid)).length;
+    const box = $("#ed_nav").empty();
+
+    const add = (key, icon, label, count, depth = 0) => {
+        const item = $("<div class='lib-nav-item'>")
+            .attr("data-nav", key)
+            .toggleClass("lib-on", ed.nav === key)
+            .css("--depth", depth);
+        item.append($("<i class='fa-solid'>").addClass(icon));
+        item.append($("<span class='lib-nav-label'>").text(label));
+        item.append($("<span class='lib-nav-count'>").text(count));
+        box.append(item);
+    };
+
+    add("all", "fa-layer-group", "All entries", all.length);
+    add("none", "fa-file-lines", "No folder", none);
+    edFlat().forEach(({ folder, depth }) => {
+        const ids = edDescendants(folder.id);
+        const n = all.filter(e => ids.has(edFolderOf(e.uid))).length;
+        add(`f:${folder.id}`, depth ? "fa-folder-tree" : "fa-folder", folder.name, n, depth);
+    });
+}
+
+function edRowEl(e) {
+    const uid = Number(e.uid);
+    const picked = ed.picked.has(uid);
+    const row = $("<div class='ed-row' draggable='true'>")
+        .attr("data-uid", uid)
+        .toggleClass("ed-picked", picked)
+        .toggleClass("ed-off", !!e.disable);
+
+    if (ed.select) {
+        row.append($("<span class='ed-pick'>").append($("<i>").attr("class", picked ? "fa-solid fa-square-check" : "fa-regular fa-square")));
+    }
+
+    const chips = $("<div class='ed-chips'>");
+    if (e.constant) chips.append("<span class='ed-chip ed-chip-on'><i class='fa-solid fa-thumbtack'></i> Always</span>");
+    chips.append($("<span class='ed-chip'>").text(edPosLabel(e.position)));
+    const fid = edFolderOf(uid);
+    if (fid) chips.append($("<span class='ed-chip'>").append("<i class='fa-solid fa-folder'></i> ", $("<span>").text(edFolderPath(fid))));
+    const keys = edKeys(e);
+    keys.slice(0, 3).forEach(k => chips.append($("<span class='ed-chip ed-chip-key'>").text(k)));
+    if (keys.length > 3) chips.append($("<span class='ed-chip ed-chip-key'>").text(`+${keys.length - 3}`));
+
+    const body = $("<div class='ed-row-body'>").append(
+        $("<div class='ed-row-title'>").text(edTitle(e)),
+        chips,
+        $("<div class='ed-row-prev'>").text(String(e.content || "").replace(/\s+/g, " ").slice(0, 140))
+    );
+    row.append(body);
+
+    if (!ed.select) {
+        row.append(
+            $("<div class='ed-row-ctrl'>").append(
+                $("<label class='sn-switch ed-sw' title='Active'>").append(
+                    $("<input type='checkbox' class='ed-active'>").prop("checked", !e.disable),
+                    "<span class='sn-slider'></span>"
+                ),
+                $("<button type='button' class='lib-mini lib-icon ed-del' title='Delete'><i class='fa-solid fa-trash'></i></button>")
+            )
+        );
+    }
+    return row;
+}
+
+function edUpdateSelBar() {
+    ed.picked.forEach(u => { if (!ed.data || !ed.data.entries[String(u)]) ed.picked.delete(u); });
+    $("#ed_view").toggleClass("ed-selecting", ed.select);
+    $("#ed_select").toggleClass("lib-btn-on", ed.select).find("span").text(ed.select ? "Done" : "Select");
+    $("#ed_selbar").toggleClass("sn-hidden", !ed.select);
+    $("#ed_selcount").text(`${ed.picked.size} selected`);
+    $("#ed_selbar [data-ebulk]").each(function () {
+        const needs = !["all", "clear"].includes(String($(this).attr("data-ebulk")));
+        $(this).prop("disabled", needs && ed.picked.size === 0);
+    });
+}
+
+function edRender() {
+    if (!ed.data) return;
+    edRenderNav();
+
+    const all = edFiltered();
+    ed.filtered = all;
+    const pages = Math.max(1, Math.ceil(all.length / ED_PER_PAGE));
+    ed.page = Math.min(Math.max(1, ed.page), pages);
+    const slice = all.slice((ed.page - 1) * ED_PER_PAGE, ed.page * ED_PER_PAGE);
+
+    const isFolder = ed.nav.startsWith("f:");
+    const title = ed.nav === "none" ? "No folder" : isFolder ? edFolderPath(ed.nav.slice(2)) || "Folder" : "All entries";
+    $("#ed_title").text(libPretty(ed.name));
+    $("#ed_sub").text(`${edAll().length} ${edAll().length === 1 ? "entry" : "entries"}`);
+    $("#ed_list_title").text(title);
+    $("#ed_folder_btns").toggleClass("sn-hidden", !isFolder);
+    $("#ed_subfolder").toggleClass("lib-btn-off", !isFolder);
+    $("#ed_sort").val(ED_SORTS.some(x => x[0] === libSettings().entrySort) ? libSettings().entrySort : "order-desc");
+    $("#ed_count").text(`${slice.length} shown / ${all.length} total`);
+    $("#ed_page").text(`Page ${ed.page} of ${pages}`);
+    $("#ed_prev").prop("disabled", ed.page <= 1);
+    $("#ed_next").prop("disabled", ed.page >= pages);
+
+    const list = $("#ed_list").empty();
+    if (!edAll().length) {
+        list.append($("<div class='lib-empty'>").text("No entries yet. Tap “Add Entry” to write the first one."));
+    } else if (!slice.length) {
+        list.append($("<div class='lib-empty'>").text("Nothing here. Try another folder or clear the search."));
+    } else {
+        slice.forEach(e => list.append(edRowEl(e)));
+    }
+    edUpdateSelBar();
+    edStatus();
+}
+
+/* ---------- Open / leave ---------- */
+
+async function edOpen(name) {
+    ed.name = name;
+    ed.data = null;
+    ed.dirty = false;
+    ed.saving = false;
+    ed.nav = "all";
+    ed.search = "";
+    ed.page = 1;
+    ed.select = false;
+    ed.picked.clear();
+    $("#ed_search").val("");
+    $("#ed_title").text(libPretty(name));
+    $("#ed_sub").text("Loading…");
+    $("#ed_list").empty().append($("<div class='lib-empty'>").text("Loading entries…"));
+    $("#lib_panel").addClass("lib-editing");
+    edStatus();
+
+    try {
+        const data = await (await libApi("/api/worldinfo/get", { name })).json();
+        if (!data || typeof data !== "object") throw new Error("unexpected lorebook data");
+        if (!data.entries || typeof data.entries !== "object") data.entries = {};
+        Object.keys(data.entries).forEach(k => {
+            const e = data.entries[k];
+            if (e && (e.uid === undefined || e.uid === null)) e.uid = Number(k);
+        });
+        ed.data = data;
+    } catch (error) {
+        console.error(`[${extensionName}] Couldn't open lorebook:`, error);
+        toast("error", "Couldn't open that lorebook.", "Library");
+        edLeave();
+        return;
+    }
+    edRender();
+}
+
+function edDiscardUi() {
+    $("#ed_entry_overlay").removeClass("ed-open");
+    $("#lib_panel").removeClass("lib-editing");
+    clearTimeout(ed.timer);
+    ed.data = null;
+    ed.name = null;
+    ed.dirty = false;
+}
+
+function edLeave() {
+    edDiscardUi();
+    libRender();
+}
+
+async function edBack() {
+    const ok = await edSave();
+    if (!ok && !window.confirm("Your last change couldn't be saved. Leave anyway and lose it?")) return;
+    edLeave();
+}
+
+/* ---------- Entry form ---------- */
+
+function edFillFolderSelect(current) {
+    const sel = $("#ed_f_folder").empty();
+    sel.append($("<option>").val("").text("No folder"));
+    edFlat().forEach(({ folder, depth }) => {
+        sel.append($("<option>").val(folder.id).text(`${"— ".repeat(depth)}${folder.name}`));
+    });
+    sel.val(current || "");
+}
+
+function edUpdateChars() {
+    const n = String($("#ed_f_content").val() || "").length;
+    $("#ed_f_chars").text(`${n.toLocaleString("en-US")} characters`);
+}
+
+function edOpenEntry(uid) {
+    const isNew = uid === null || uid === undefined;
+    const base = isNew ? edDefaultEntry(edNewUid(), edAll().length) : ed.data.entries[String(uid)];
+    if (!base) return;
+
+    ed.isNew = isNew;
+    ed.draft = JSON.parse(JSON.stringify(base));
+    const d = ed.draft;
+
+    $("#ed_entry_title").text(isNew ? "New entry" : "Edit entry");
+    $("#ed_entry_delete").toggleClass("sn-hidden", isNew);
+    $("#ed_f_comment").val(d.comment || "");
+    const folder = isNew ? (ed.nav.startsWith("f:") ? ed.nav.slice(2) : "") : edFolderOf(d.uid);
+    edFillFolderSelect(folder);
+    $("#ed_f_active").prop("checked", !d.disable);
+    $("#ed_f_constant").prop("checked", !!d.constant);
+    $("#ed_f_keys").val(edKeys(d).join(", "));
+    $("#ed_f_content").val(d.content || "");
+    $("#ed_f_keys2").val(Array.isArray(d.keysecondary) ? d.keysecondary.join(", ") : "");
+    $("#ed_f_logic").val(String(d.selectiveLogic ?? 0));
+
+    // keep unusual positions (like Outlet) selectable instead of losing them
+    const pos = $("#ed_f_position");
+    pos.find("option[data-extra]").remove();
+    if (!ED_POSITIONS.some(x => x[0] === Number(d.position))) {
+        pos.append($("<option data-extra='1'>").val(String(d.position)).text(edPosLabel(d.position)));
+    }
+    pos.val(String(d.position ?? 0));
+    $("#ed_f_depth").val(d.depth ?? 4);
+    $("#ed_f_depth_wrap").toggleClass("sn-hidden", Number(d.position) !== 4);
+    $("#ed_f_order").val(d.order ?? 100);
+    $("#ed_f_prob").val(d.probability ?? 100);
+    $("#ed_f_scan").val(d.scanDepth === null || d.scanDepth === undefined ? "" : d.scanDepth);
+    $("#ed_f_group").val(d.group || "");
+    $("#ed_f_case").val(edTri(d.caseSensitive));
+    $("#ed_f_whole").val(edTri(d.matchWholeWords));
+    edUpdateChars();
+
+    $("#ed_entry_overlay").addClass("ed-open");
+    $(".lib-modal-body").scrollTop(0);
+}
+
+function edCloseEntry() {
+    $("#ed_entry_overlay").removeClass("ed-open");
+    ed.draft = null;
+}
+
+function edSaveEntry() {
+    const d = ed.draft;
+    if (!d || !ed.data) return;
+
+    edApplyForm(d, {
+        comment: $("#ed_f_comment").val(),
+        active: $("#ed_f_active").prop("checked"),
+        constant: $("#ed_f_constant").prop("checked"),
+        keys: $("#ed_f_keys").val(),
+        keys2: $("#ed_f_keys2").val(),
+        logic: $("#ed_f_logic").val(),
+        content: $("#ed_f_content").val(),
+        position: $("#ed_f_position").val(),
+        depth: $("#ed_f_depth").val(),
+        order: $("#ed_f_order").val(),
+        probability: $("#ed_f_prob").val(),
+        scanDepth: $("#ed_f_scan").val(),
+        caseSensitive: $("#ed_f_case").val(),
+        wholeWords: $("#ed_f_whole").val(),
+        group: $("#ed_f_group").val(),
+    });
+
+    if (ed.isNew && !d.comment && !d.key.length && !d.content.trim()) {
+        toast("warning", "Add a title, keywords or content first.", "Library");
+        return;
+    }
+
+    ed.data.entries[String(d.uid)] = d;
+    edAssign([d.uid], String($("#ed_f_folder").val() || "") || null);
+    const wasNew = ed.isNew;
+    edCloseEntry();
+    edTouch();
+    edRender();
+    toast("success", wasNew ? "Entry added" : "Entry updated", "Library");
+}
+
+/* ---------- Entry actions ---------- */
+
+function edDeleteEntries(uids) {
+    if (!uids.length) return;
+    const label = uids.length === 1 ? `“${edTitle(ed.data.entries[String(uids[0])] || {})}”` : `${uids.length} entries`;
+    if (!window.confirm(`Delete ${label}? This can't be undone.`)) return;
+    const s = edStore(true);
+    uids.forEach(u => {
+        delete ed.data.entries[String(u)];
+        delete s.assign[u];
+        ed.picked.delete(u);
+    });
+    save();
+    edTouch();
+    edRender();
+}
+
+function edDuplicateEntries(uids) {
+    let next = edNewUid();
+    const made = [];
+    uids.forEach(u => {
+        const src = ed.data.entries[String(u)];
+        if (!src) return;
+        const copy = JSON.parse(JSON.stringify(src));
+        copy.uid = next++;
+        copy.comment = `${String(src.comment || edTitle(src)).trim()} copy`;
+        copy.displayIndex = edAll().length + made.length;
+        ed.data.entries[String(copy.uid)] = copy;
+        const fid = edFolderOf(u);
+        if (fid) edAssign([copy.uid], fid);
+        made.push(copy.uid);
+    });
+    if (!made.length) return;
+    edTouch();
+    edRender();
+    toast("success", `Duplicated ${made.length} entr${made.length === 1 ? "y" : "ies"}`, "Library");
+}
+
+function edSetDisabled(uids, disabled) {
+    uids.forEach(u => {
+        const e = ed.data.entries[String(u)];
+        if (e) e.disable = disabled;
+    });
+    edTouch();
+    edRender();
+    toast("info", `${uids.length} entr${uids.length === 1 ? "y" : "ies"} ${disabled ? "disabled" : "enabled"}`, "Library");
+}
+
+function edMoveEntries(uids, folderId) {
+    edAssign(uids, folderId);
+    edRender();
+    toast("success", `Moved ${uids.length} entr${uids.length === 1 ? "y" : "ies"}`, "Library");
+}
+
+function edPickedList() {
+    return Array.from(ed.picked).filter(u => ed.data && ed.data.entries[String(u)]);
+}
+
+function edBulk(act) {
+    if (act === "all") {
+        ed.filtered.forEach(e => ed.picked.add(Number(e.uid)));
+        edRender();
+        return;
+    }
+    if (act === "clear") {
+        ed.picked.clear();
+        edRender();
+        return;
+    }
+    const uids = edPickedList();
+    if (!uids.length) return;
+    if (act === "move") {
+        const folders = new Set(uids.map(u => edFolderOf(u)));
+        const current = folders.size === 1 ? Array.from(folders)[0] : undefined;
+        libShowMove(`${uids.length} entr${uids.length === 1 ? "y" : "ies"}`, edFlat(), current, { type: "entries", uids });
+    } else if (act === "on") edSetDisabled(uids, false);
+    else if (act === "off") edSetDisabled(uids, true);
+    else if (act === "dup") edDuplicateEntries(uids);
+    else if (act === "delete") edDeleteEntries(uids);
+}
+
+/* ---------- Folders inside the lorebook ---------- */
+
+async function edNewFolder(parentId) {
+    const input = await libPrompt(parentId ? "New subfolder" : "New folder", "", "Create");
+    const name = (input || "").trim();
+    if (!name) return;
+    if (edChildren(parentId || null).some(f => f.name.toLowerCase() === name.toLowerCase())) {
+        toast("warning", "A folder with that name already exists here.", "Library");
+        return;
+    }
+    const folder = { id: uid(), name, parent: parentId || null };
+    edStore(true).folders.push(folder);
+    save();
+    ed.nav = `f:${folder.id}`;
+    ed.page = 1;
+    edRender();
+}
+
+async function edRenameFolder() {
+    if (!ed.nav.startsWith("f:")) return;
+    const f = edFolderById(ed.nav.slice(2));
+    if (!f) return;
+    const input = await libPrompt("Rename folder", f.name, "Rename");
+    const name = (input || "").trim();
+    if (!name || name === f.name) return;
+    f.name = name;
+    save();
+    edRender();
+}
+
+function edDeleteFolder() {
+    if (!ed.nav.startsWith("f:")) return;
+    const id = ed.nav.slice(2);
+    const f = edFolderById(id);
+    if (!f) return;
+    if (!window.confirm(`Delete the folder “${f.name}” and its subfolders? The entries inside are kept and move to No folder.`)) return;
+    const ids = edDescendants(id);
+    const s = edStore(true);
+    s.folders = s.folders.filter(x => !ids.has(x.id));
+    Object.keys(s.assign).forEach(u => { if (ids.has(s.assign[u])) delete s.assign[u]; });
+    save();
+    ed.nav = "all";
+    ed.page = 1;
+    edRender();
+}
+
+/* ---------- Events ---------- */
+
+function edBind() {
+    $("#ed_back").on("click", edBack);
+    $("#ed_save").on("click", async () => {
+        const ok = await edSave();
+        if (ok) toast("success", "Saved", "Library");
+    });
+    $("#ed_classic").on("click", async () => {
+        const name = ed.name;
+        const ok = await edSave();
+        if (!ok) return;
+        edLeave();
+        libOpenInEditor(name);
+    });
+
+    $("#ed_search").on("input", function () {
+        ed.search = String($(this).val() || "");
+        ed.page = 1;
+        edRender();
+    });
+    $("#ed_sort").on("change", function () {
+        libSettings().entrySort = String($(this).val());
+        ed.page = 1;
+        save();
+        edRender();
+    });
+    $("#ed_add").on("click", () => edOpenEntry(null));
+    $("#ed_select").on("click", () => {
+        ed.select = !ed.select;
+        if (!ed.select) ed.picked.clear();
+        edRender();
+    });
+    $("#ed_new_folder").on("click", () => edNewFolder(null));
+    $("#ed_subfolder").on("click", () => {
+        if (!ed.nav.startsWith("f:")) {
+            toast("info", "Open a folder first, then tap Subfolder.", "Library");
+            return;
+        }
+        edNewFolder(ed.nav.slice(2));
+    });
+    $("#ed_folder_rename").on("click", edRenameFolder);
+    $("#ed_folder_delete").on("click", edDeleteFolder);
+    $("#ed_prev").on("click", () => { ed.page--; edRender(); });
+    $("#ed_next").on("click", () => { ed.page++; edRender(); });
+
+    $("#ed_nav").on("click", ".lib-nav-item", function () {
+        ed.nav = String($(this).attr("data-nav"));
+        ed.page = 1;
+        edRender();
+    });
+
+    // Entry rows
+    const uidOf = el => Number($(el).closest(".ed-row").attr("data-uid"));
+    $("#ed_list").on("click", ".ed-sw", e => e.stopPropagation());
+    $("#ed_list").on("change", ".ed-active", function () {
+        const e = ed.data.entries[String(uidOf(this))];
+        if (!e) return;
+        e.disable = !this.checked;
+        $(this).closest(".ed-row").toggleClass("ed-off", e.disable);
+        edTouch();
+    });
+    $("#ed_list").on("click", ".ed-del", function (e) {
+        e.stopPropagation();
+        edDeleteEntries([uidOf(this)]);
+    });
+    $("#ed_list").on("click", ".ed-row", function () {
+        const u = uidOf(this);
+        if (ed.select) {
+            if (ed.picked.has(u)) ed.picked.delete(u);
+            else ed.picked.add(u);
+            const on = ed.picked.has(u);
+            $(this).toggleClass("ed-picked", on);
+            $(this).find(".ed-pick i").attr("class", on ? "fa-solid fa-square-check" : "fa-regular fa-square");
+            edUpdateSelBar();
+        } else {
+            edOpenEntry(u);
+        }
+    });
+
+    // Drag entries onto a folder (desktop / tablet)
+    $("#ed_list").on("dragstart", ".ed-row", function (e) {
+        const dt = e.originalEvent.dataTransfer;
+        dt.setData("text/plain", String(uidOf(this)));
+        dt.effectAllowed = "move";
+    });
+    $("#ed_nav").on("dragover", ".lib-nav-item", function (e) {
+        const key = String($(this).attr("data-nav"));
+        if (key === "none" || key.startsWith("f:")) {
+            e.preventDefault();
+            $(this).addClass("lib-drop");
+        }
+    });
+    $("#ed_nav").on("dragleave", ".lib-nav-item", function () { $(this).removeClass("lib-drop"); });
+    $("#ed_nav").on("drop", ".lib-nav-item", function (e) {
+        e.preventDefault();
+        $(this).removeClass("lib-drop");
+        const key = String($(this).attr("data-nav"));
+        const u = Number(e.originalEvent.dataTransfer.getData("text/plain"));
+        if (!ed.data || !ed.data.entries[String(u)]) return;
+        const uids = ed.picked.has(u) && ed.picked.size > 1 ? edPickedList() : [u];
+        if (key === "none") edMoveEntries(uids, null);
+        else if (key.startsWith("f:")) edMoveEntries(uids, key.slice(2));
+    });
+
+    // Selection bar
+    $("#ed_selbar").on("click", "[data-ebulk]", function () {
+        edBulk(String($(this).attr("data-ebulk")));
+    });
+
+    // Entry form
+    $("#ed_entry_x, #ed_entry_cancel").on("click", edCloseEntry);
+    $("#ed_entry_save").on("click", edSaveEntry);
+    $("#ed_entry_delete").on("click", () => {
+        const d = ed.draft;
+        if (!d) return;
+        edCloseEntry();
+        edDeleteEntries([d.uid]);
+    });
+    $("#ed_f_content").on("input", edUpdateChars);
+    $("#ed_f_position").on("change", function () {
+        $("#ed_f_depth_wrap").toggleClass("sn-hidden", Number($(this).val()) !== 4);
+    });
 }
 
 /* ------------------------------------------------------------------ */
