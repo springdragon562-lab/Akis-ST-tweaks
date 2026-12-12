@@ -7,9 +7,9 @@
  *  5. Enlarge Avatar: tap a chat avatar to float it, drag / pinch / rotate / close
  *  6. Aki's Lorebook Manager: "Library" button in World Info (folders, covers, multi-select,
  *     built-in entry editor with entry folders, clear enabled / disabled toggle per entry)
- *  7. Versions: several named versions of one persona's description, switched from a
+ *  8. Versions: several named versions of one persona's description, switched from a
  *     dropdown (create / duplicate / rename / delete) between the persona buttons and the description
- *  8. Message Bookmarks: star icon beside the trash icon, bookmarked messages get a small star,
+ *  7. Message Bookmarks: star icon beside the trash icon, bookmarked messages get a small star,
  *     and a "Bookmarks" list in the magic wand menu (after Deslopper stats) to jump back to them
  * Each feature can be switched on/off in Extensions → Aki's ST Tweaks.
  */
@@ -822,6 +822,9 @@ function egoDialog({ title, message = "", input = false, value = "", okLabel = "
         ov.find(".aego-ok").text(okLabel).toggleClass("red_button", danger);
 
         const done = (v) => { ov.remove(); resolve(v); };
+        // SillyTavern closes unpinned side panels on any touch outside them, except on its own popups.
+        // Without this, tapping our buttons would close the persona panel behind the dialog.
+        ov.on("touchstart mousedown", (e) => e.stopPropagation());
         ov.on("click", (e) => { if (e.target.id === "aki_ego_overlay") done(null); });
         ov.find(".aego-cancel").on("click", () => done(null));
         ov.find(".aego-ok").on("click", () => done(input ? String(ov.find(".aego-input").val() || "").trim() : true));
