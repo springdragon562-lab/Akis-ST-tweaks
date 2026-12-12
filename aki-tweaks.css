@@ -1149,3 +1149,62 @@ select.ed-field {
     border-color: rgba(192, 57, 43, 0.5);
     color: #f1a9a0;
 }
+
+/* ---- Bookmarks list (magic wand menu) ---- */
+#aki_bm_overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 99999;
+    background: rgba(0, 0, 0, 0.62);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+#aki_bm_overlay .abm-modal {
+    background: var(--aki-sheet);
+    border: 1px solid var(--aki-line);
+    border-radius: 18px;
+    padding: 18px;
+    width: min(92vw, 520px);
+    max-height: 80vh;
+    display: flex;
+    flex-direction: column;
+    color: var(--aki-text);
+}
+.abm-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.abm-head h3 { margin: 0; font-size: 1.1em; font-weight: 600; }
+.abm-head h3 i { color: #f5c542; margin-right: 6px; }
+.abm-list {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+}
+.abm-row {
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: var(--aki-surface);
+    border: 1px solid var(--aki-line);
+    cursor: pointer;
+}
+.abm-row:active, .abm-row:hover { border-color: var(--aki-accent-line); background: var(--aki-surface-2); }
+.abm-row-top { display: flex; align-items: baseline; gap: 8px; }
+.abm-num { color: #f5c542; font-size: 0.8em; font-weight: 600; }
+.abm-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.abm-prev {
+    margin-top: 4px;
+    color: var(--aki-muted);
+    font-size: 0.9em;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+.abm-empty { padding: 18px 8px; text-align: center; color: var(--aki-muted); }
+.mes.aki_bm_flash { animation: aki_bm_flash 2.2s ease-out; }
+@keyframes aki_bm_flash {
+    0%, 55% { box-shadow: 0 0 0 2px #f5c542, 0 0 18px rgba(245, 197, 66, 0.35); }
+    100% { box-shadow: 0 0 0 2px transparent, 0 0 18px transparent; }
+}
