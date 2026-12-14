@@ -21,6 +21,25 @@
                 <p><small>Adds a copy icon beside the trash icon: copy a message with or without markdown.</small></p>
             </div>
             <div>
+                <input id="aki_fonts_enabled" type="checkbox" />
+                <label for="aki_fonts_enabled"><b>Custom fonts</b></label>
+                <p><small>Import fonts and use them for the interface, chat text or message box. Works with files from dafont and similar sites (.ttf, .otf, .woff, .woff2, or the .zip as downloaded), plus Google Fonts.</small></p>
+                <div class="aki-fonts-add">
+                    <label for="aki_fonts_file" class="menu_button"><i class="fa-solid fa-file-import"></i> Import font file</label>
+                    <input id="aki_fonts_file" type="file" accept=".ttf,.otf,.woff,.woff2,.zip" multiple style="display:none" />
+                </div>
+                <div class="aki-fonts-link">
+                    <input id="aki_fonts_url" class="text_pole" type="text" placeholder="Google Font name or link, or a direct font link" autocomplete="off" />
+                    <div id="aki_fonts_url_add" class="menu_button">Add</div>
+                </div>
+                <div id="aki_fonts_list"></div>
+                <div class="aki-fonts-assign">
+                    <label>Interface (menus and buttons)<select id="aki_fonts_sel_ui" class="text_pole"></select></label>
+                    <label>Chat messages<select id="aki_fonts_sel_chat" class="text_pole"></select></label>
+                    <label>Message box<select id="aki_fonts_sel_input" class="text_pole"></select></label>
+                </div>
+            </div>
+            <div>
                 <input id="aki_ego_enabled" type="checkbox" />
                 <label for="aki_ego_enabled"><b>Persona versions</b></label>
                 <p><small>Adds a box in Persona Management to keep several named versions of one persona's description and switch between them.</small></p>
