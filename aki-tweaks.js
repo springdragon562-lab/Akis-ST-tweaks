@@ -7,6 +7,8 @@
  *  5. Enlarge Avatar: tap a chat avatar to float it, drag / pinch / rotate / close
  *  6. Aki's Lorebook Manager: "Library" button in World Info (folders, covers, multi-select,
  *     built-in entry editor with entry folders, clear enabled / disabled toggle per entry)
+ *  9. Custom Fonts: import fonts (.ttf/.otf/.woff/.woff2, dafont-style .zip, Google Fonts name or
+ *     link) and choose them for the interface, chat text and message box
  *  8. Versions: several named versions of one persona's description, switched from a
  *     dropdown (create / duplicate / rename / delete) between the persona buttons and the description
  *  7. Message Bookmarks: star icon beside the trash icon, bookmarked messages get a small star,
@@ -40,6 +42,9 @@ function initSettings() {
     root.deleteOptions = Object.assign({ enabled: true }, root.deleteOptions || {});
     root.copyOptions = Object.assign({ enabled: true }, root.copyOptions || {});
     root.bookmarks = Object.assign({ enabled: true }, root.bookmarks || {});
+    root.fonts = Object.assign({ enabled: true, list: [] }, root.fonts || {});
+    root.fonts.apply = Object.assign({ ui: "", chat: "", input: "" }, root.fonts.apply || {});
+    if (!Array.isArray(root.fonts.list)) root.fonts.list = [];
     root.alterEgos = Object.assign({ enabled: true, personas: {} }, root.alterEgos || {});
     if (!root.alterEgos.personas || typeof root.alterEgos.personas !== "object") root.alterEgos.personas = {};
     root.avatarZoom = Object.assign({ enabled: true, cx: null, cy: null, w: null, rot: 0 }, root.avatarZoom || {});
@@ -742,6 +747,379 @@ function toolbarRefresh() {
     }
     toolbarAdd();
     bmMenuPlace();
+}
+
+/* ================================================================== */
+/* FEATURE 9: Custom fonts                                             */
+/* ================================================================== */
+/* Font files are uploaded to SillyTavern's own user files (so they stay on the server and
+ * follow you to every device); only small entries about them live in the extension settings.
+ * Google Fonts are added as a stylesheet link. Each font can then be used for the interface,
+ * the chat text and/or the message box. */
+
+const fontSettings = () => extension_settings[extensionName].fonts;
+const fontsEnabled = () => fontSettings().enabled !== false;
+const fontById = (id) => fontSettings().list.find(f => f.id === id);
+
+const FONT_FORMATS = { ttf: "truetype", otf: "opentype", woff: "woff", woff2: "woff2" };
+const FONT_MAX_BYTES = 20 * 1024 * 1024;
+
+const fontNewId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const fontExt = (name) => (String(name).split("?")[0].split(".").pop() || "").toLowerCase();
+const fontBaseName = (name) => String(name).split(/[\\/]/).pop();
+
+function fontLabelFromFile(name) {
+    return fontBaseName(name).replace(/\.[^.]+$/, "").replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim() || "Custom font";
+}
+
+function fontBytesToBase64(u8) {
+    let binary = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < u8.length; i += chunk) {
+        binary += String.fromCharCode.apply(null, u8.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+}
+
+function fontHeaders() {
+    return typeof ST.getRequestHeaders === "function" ? ST.getRequestHeaders() : { "Content-Type": "application/json" };
+}
+
+// Reads the font files out of a .zip (like the ones dafont gives you), no library needed
+async function fontUnzip(buffer) {
+    if (typeof DecompressionStream === "undefined") {
+        throw new Error("This browser can't open .zip files. Unzip it and import the font files instead.");
+    }
+    const u8 = new Uint8Array(buffer);
+    const dv = new DataView(buffer);
+
+    let eocd = -1;
+    for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) {
+        if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    }
+    if (eocd < 0) throw new Error("That doesn't look like a valid .zip file.");
+
+    const count = dv.getUint16(eocd + 10, true);
+    let offset = dv.getUint32(eocd + 16, true);
+    const found = [];
+
+    for (let n = 0; n < count; n++) {
+        if (dv.getUint32(offset, true) !== 0x02014b50) break;
+        const method = dv.getUint16(offset + 10, true);
+        const compressedSize = dv.getUint32(offset + 20, true);
+        const nameLen = dv.getUint16(offset + 28, true);
+        const extraLen = dv.getUint16(offset + 30, true);
+        const commentLen = dv.getUint16(offset + 32, true);
+        const localOffset = dv.getUint32(offset + 42, true);
+        const name = new TextDecoder().decode(u8.subarray(offset + 46, offset + 46 + nameLen));
+        offset += 46 + nameLen + extraLen + commentLen;
+
+        const base = fontBaseName(name);
+        if (name.endsWith("/") || name.startsWith("__MACOSX/") || base.startsWith("._")) continue;
+        if (!FONT_FORMATS[fontExt(base)]) continue;
+
+        const localNameLen = dv.getUint16(localOffset + 26, true);
+        const localExtraLen = dv.getUint16(localOffset + 28, true);
+        const start = localOffset + 30 + localNameLen + localExtraLen;
+        const raw = u8.subarray(start, start + compressedSize);
+
+        let data;
+        if (method === 0) {
+            data = raw.slice();
+        } else if (method === 8) {
+            const stream = new Blob([raw]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+            data = new Uint8Array(await new Response(stream).arrayBuffer());
+        } else {
+            continue;
+        }
+        found.push({ name: base, data });
+    }
+    return found;
+}
+
+async function fontValidate(u8) {
+    const copy = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+    await new FontFace("AkiFontTest", copy).load();
+}
+
+async function fontUpload(fileName, u8) {
+    const res = await fetch("/api/files/upload", {
+        method: "POST",
+        headers: fontHeaders(),
+        body: JSON.stringify({ name: fileName, data: fontBytesToBase64(u8) }),
+    });
+    if (!res.ok) throw new Error(`Upload failed (${res.status})`);
+    const json = await res.json();
+    if (!json || !json.path) throw new Error("The server didn't return a file path");
+    return String(json.path);
+}
+
+// items: [{ name, data: Uint8Array }] -> validated, uploaded and added to the list
+async function fontsAddItems(items) {
+    let added = 0;
+    for (const item of items) {
+        const ext = fontExt(item.name);
+        if (!FONT_FORMATS[ext]) { toast("warning", `Skipped ${item.name}: not a font file`, "Fonts"); continue; }
+        if (item.data.length > FONT_MAX_BYTES) { toast("warning", `Skipped ${item.name}: bigger than 20 MB`, "Fonts"); continue; }
+        try {
+            await fontValidate(item.data);
+        } catch (error) {
+            toast("warning", `${item.name} isn't a font this browser can use`, "Fonts");
+            continue;
+        }
+        const id = fontNewId();
+        const path = await fontUpload(`akifont_${id}.${ext}`, item.data);
+        fontSettings().list.push({
+            id,
+            label: fontLabelFromFile(item.name),
+            css: `AkiFont_${id}`,
+            source: "file",
+            path,
+            format: FONT_FORMATS[ext],
+        });
+        added++;
+    }
+    if (added) {
+        save();
+        fontsApply();
+        fontsRender();
+        toast("success", added === 1 ? "Font imported" : `${added} fonts imported`, "Fonts");
+    } else {
+        toast("warning", "No usable fonts were found in that import.", "Fonts");
+    }
+}
+
+async function fontsImportFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    toast("info", "Importing fonts\u2026", "Fonts");
+    try {
+        const items = [];
+        for (const file of files) {
+            const ext = fontExt(file.name);
+            if (ext === "zip") {
+                const inside = await fontUnzip(await file.arrayBuffer());
+                if (!inside.length) toast("warning", `No font files found inside ${file.name}`, "Fonts");
+                items.push(...inside);
+            } else if (FONT_FORMATS[ext]) {
+                items.push({ name: file.name, data: new Uint8Array(await file.arrayBuffer()) });
+            } else {
+                toast("warning", `Skipped ${file.name}: use .ttf, .otf, .woff, .woff2 or a .zip`, "Fonts");
+            }
+        }
+        if (items.length) await fontsAddItems(items);
+    } catch (error) {
+        console.error(`[${extensionName}] Font import failed:`, error);
+        toast("error", error.message || "Font import failed. Check console.", "Fonts");
+    }
+}
+
+// Accepts a Google Fonts name ("Pacifico"), a Google Fonts CSS link, or a direct link to a font file
+async function fontsAddFromText(raw) {
+    const text = String(raw || "").trim();
+    if (!text) return false;
+
+    try {
+        let cssUrl = "";
+        let families = [];
+
+        if (/fonts\.googleapis\.com\/css/i.test(text)) {
+            cssUrl = text;
+            families = new URL(text).searchParams.getAll("family").map(f => f.split(":")[0].replace(/\+/g, " ").trim()).filter(Boolean);
+            if (!families.length) throw new Error("That Google Fonts link has no font name in it.");
+        } else if (/^[A-Za-z0-9][A-Za-z0-9 ]*$/.test(text)) {
+            families = [text.replace(/\s+/g, " ")];
+            cssUrl = `https://fonts.googleapis.com/css2?family=${encodeURIComponent(families[0]).replace(/%20/g, "+")}&display=swap`;
+        }
+
+        if (cssUrl) {
+            const res = await fetch(cssUrl);
+            if (!res.ok) throw new Error(`Google Fonts doesn't have "${families[0]}". Check the spelling.`);
+            for (const family of families) {
+                fontSettings().list.push({ id: fontNewId(), label: family, css: family, source: "css", url: cssUrl });
+            }
+            save();
+            fontsApply();
+            fontsRender();
+            toast("success", families.length === 1 ? `Added ${families[0]}` : `Added ${families.length} fonts`, "Fonts");
+            return true;
+        }
+
+        if (/^https?:\/\//i.test(text)) {
+            const pathname = new URL(text).pathname;
+            if (!FONT_FORMATS[fontExt(pathname)]) {
+                throw new Error("That link isn't a Google Fonts link or a direct .ttf/.otf/.woff/.woff2 file.");
+            }
+            let data;
+            try {
+                const res = await fetch(text);
+                if (!res.ok) throw new Error(String(res.status));
+                data = new Uint8Array(await res.arrayBuffer());
+            } catch (error) {
+                throw new Error("Couldn't download that link (the site may block it). Download the font and import the file instead.");
+            }
+            toast("info", "Importing font\u2026", "Fonts");
+            await fontsAddItems([{ name: fontBaseName(pathname), data }]);
+            return true;
+        }
+
+        throw new Error("Type a Google Fonts name, a Google Fonts link, or a link to a font file.");
+    } catch (error) {
+        console.error(`[${extensionName}] Add font failed:`, error);
+        toast("error", error.message || "Could not add that font.", "Fonts");
+        return false;
+    }
+}
+
+// Builds the @font-face rules, the font rules and the Google stylesheet links
+function fontsApply() {
+    $("#aki_fonts_style").remove();
+
+    if (!fontsEnabled()) {
+        $("link[data-aki-font]").remove();
+        return;
+    }
+
+    const st = fontSettings();
+    const urls = new Set();
+    let css = "";
+
+    st.list.forEach(f => {
+        if (f.source === "css") {
+            urls.add(f.url);
+        } else if (f.path) {
+            const url = String(f.path).replace(/^\/+/, "");
+            css += `@font-face{font-family:"${f.css}";src:url("${url}") format("${f.format}");font-display:swap;}\n`;
+        }
+    });
+
+    const fam = (id) => { const f = fontById(id); return f ? `"${f.css}"` : ""; };
+    const ui = fam(st.apply.ui);
+    const chat = fam(st.apply.chat);
+    const input = fam(st.apply.input);
+    if (ui) css += `:root{--mainFontFamily:${ui},"Noto Sans",sans-serif !important;}\n`;
+    if (chat) css += `#chat .mes_text{font-family:${chat},var(--mainFontFamily);}\n`;
+    if (input) css += `#send_textarea{font-family:${input},var(--mainFontFamily);}\n`;
+
+    $("<style>").attr("id", "aki_fonts_style").text(css).appendTo("head");
+
+    const present = new Set();
+    $("link[data-aki-font]").each(function () {
+        const u = $(this).attr("data-aki-font");
+        if (urls.has(u)) present.add(u);
+        else $(this).remove();
+    });
+    urls.forEach(u => {
+        if (!present.has(u)) $("<link>").attr({ rel: "stylesheet", href: u, "data-aki-font": u }).appendTo("head");
+    });
+}
+
+function fontsRender() {
+    const list = $("#aki_fonts_list");
+    if (!list.length) return;
+    const st = fontSettings();
+    list.empty();
+
+    if (!st.list.length) {
+        list.append($("<div class='aki-fonts-empty'>").text("No fonts yet. Import a file or add a Google Font above."));
+    }
+
+    st.list.forEach(f => {
+        const row = $("<div class='aki-font-row'>").attr("data-id", f.id);
+        const main = $("<div class='aki-font-main'>").append(
+            $("<div class='aki-font-name'>").text(f.label).append(
+                $("<span class='aki-font-tag'>").text(f.source === "css" ? "Google" : "Imported")
+            ),
+            $("<div class='aki-font-prev'>")
+                .text("The quick brown fox jumps over the lazy dog 0123456789")
+                .css("font-family", `"${f.css}", sans-serif`)
+        );
+        const btns = $("<div class='aki-font-btns'>").append(
+            $("<div class='menu_button fa-solid fa-pencil' data-act='rename' title='Rename'></div>"),
+            $("<div class='menu_button red_button fa-solid fa-trash-can' data-act='delete' title='Delete'></div>")
+        );
+        list.append(row.append(main, btns));
+    });
+
+    [["ui", "#aki_fonts_sel_ui"], ["chat", "#aki_fonts_sel_chat"], ["input", "#aki_fonts_sel_input"]].forEach(([key, sel]) => {
+        const select = $(sel);
+        if (!select.length) return;
+        select.empty().append($("<option>").val("").text("Default"));
+        st.list.forEach(f => select.append($("<option>").val(f.id).text(f.label)));
+        select.val(fontById(st.apply[key]) ? st.apply[key] : "");
+    });
+}
+
+async function fontsRename(id) {
+    const f = fontById(id);
+    if (!f) return;
+    const name = await egoDialog({ title: "Rename font", input: true, value: f.label, okLabel: "Rename" });
+    if (!name) return;
+    f.label = name;
+    save();
+    fontsRender();
+}
+
+async function fontsDelete(id) {
+    const f = fontById(id);
+    if (!f) return;
+    const st = fontSettings();
+    const inUse = Object.values(st.apply).includes(id);
+    const ok = await egoDialog({
+        title: "Delete font?",
+        message: inUse ? `"${f.label}" is in use and will go back to the default font.` : `"${f.label}" will be removed.`,
+        okLabel: "Delete",
+        danger: true,
+    });
+    if (!ok) return;
+
+    st.list = st.list.filter(x => x.id !== id);
+    Object.keys(st.apply).forEach(k => { if (st.apply[k] === id) st.apply[k] = ""; });
+    save();
+
+    if (f.source === "file" && f.path) {
+        try {
+            await fetch("/api/files/delete", { method: "POST", headers: fontHeaders(), body: JSON.stringify({ path: f.path }) });
+        } catch (error) {
+            console.warn(`[${extensionName}] Could not delete the font file:`, error);
+        }
+    }
+    fontsApply();
+    fontsRender();
+}
+
+function initFonts() {
+    $(document).on("change", "#aki_fonts_file", async function () {
+        const files = Array.from(this.files || []);
+        this.value = "";
+        await fontsImportFiles(files);
+    });
+
+    const addFromInput = async () => {
+        const input = $("#aki_fonts_url");
+        if (await fontsAddFromText(input.val())) input.val("");
+    };
+    $(document).on("click", "#aki_fonts_url_add", addFromInput);
+    $(document).on("keydown", "#aki_fonts_url", (e) => {
+        if (e.key === "Enter") { e.preventDefault(); addFromInput(); }
+    });
+
+    $(document).on("click", "#aki_fonts_list [data-act]", function () {
+        const id = $(this).closest(".aki-font-row").attr("data-id");
+        if ($(this).attr("data-act") === "rename") fontsRename(id);
+        else fontsDelete(id);
+    });
+
+    [["ui", "#aki_fonts_sel_ui"], ["chat", "#aki_fonts_sel_chat"], ["input", "#aki_fonts_sel_input"]].forEach(([key, sel]) => {
+        $(document).on("change", sel, function () {
+            fontSettings().apply[key] = String($(this).val() || "");
+            save();
+            fontsApply();
+        });
+    });
+
+    fontsApply();
+    fontsRender();
 }
 
 /* ================================================================== */
@@ -4568,6 +4946,13 @@ jQuery(async () => {
             toast("info", `Copy message ${copySettings().enabled ? "enabled" : "disabled"}`, "Copy Message");
         });
 
+        $("#aki_fonts_enabled").prop("checked", fontsEnabled()).on("input", function () {
+            fontSettings().enabled = Boolean($(this).prop("checked"));
+            save();
+            fontsApply();
+            toast("info", `Custom fonts ${fontSettings().enabled ? "enabled" : "disabled"}`, "Fonts");
+        });
+
         $("#aki_ego_enabled").prop("checked", egoEnabled()).on("input", function () {
             egoSettings().enabled = Boolean($(this).prop("checked"));
             save();
@@ -4625,6 +5010,13 @@ jQuery(async () => {
         console.log(`[${extensionName}] ✅ Copy message ready`);
     } catch (error) {
         console.error(`[${extensionName}] ❌ Copy message failed:`, error);
+    }
+
+    try {
+        initFonts();
+        console.log(`[${extensionName}] ✅ Custom fonts ready`);
+    } catch (error) {
+        console.error(`[${extensionName}] ❌ Custom fonts failed:`, error);
     }
 
     try {
