@@ -1281,3 +1281,33 @@ select.ed-field {
 .aki-fonts-assign { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 .aki-fonts-assign label { display: flex; flex-direction: column; gap: 3px; font-size: 0.9em; }
 .aki-fonts-assign select { font-size: 16px; }
+
+/* ---- Description macro buttons ---- */
+#aki_dm_bar { margin: 6px 0 8px; display: flex; flex-direction: column; gap: 8px; }
+#aki_dm_bar .adm-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+#aki_dm_bar .adm-chip {
+    padding: 4px 11px;
+    border-radius: 14px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
+    background: rgba(255, 255, 255, 0.05);
+    font-size: 0.85em;
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+}
+#aki_dm_bar .adm-chip:hover, #aki_dm_bar .adm-chip:active { background: rgba(143, 151, 232, 0.2); border-color: rgba(143, 151, 232, 0.6); }
+#aki_dm_bar .adm-info { padding: 3px 6px; opacity: 0.7; cursor: pointer; }
+#aki_dm_bar .adm-info:hover, #aki_dm_bar .adm-info-on { opacity: 1; }
+#aki_dm_bar .adm-panel {
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
+    background: rgba(255, 255, 255, 0.04);
+    font-size: 0.9em;
+}
+#aki_dm_bar .adm-note { opacity: 0.75; margin-bottom: 8px; }
+#aki_dm_bar .adm-warn { margin: 8px 0 0; font-size: 0.9em; }
+#aki_dm_bar .adm-row { padding: 4px 0; }
+#aki_dm_bar .adm-code { font-family: var(--monoFontFamily, monospace); }
+#aki_dm_bar .adm-alt { opacity: 0.6; }
+#aki_dm_bar .adm-ex { opacity: 0.6; font-size: 0.9em; margin-left: 2px; }
