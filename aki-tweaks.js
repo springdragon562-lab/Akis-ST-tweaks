@@ -7,6 +7,8 @@
  *  5. Enlarge Avatar: tap a chat avatar to float it, drag / pinch / rotate / close
  *  6. Aki's Lorebook Manager: "Library" button in World Info (folders, covers, multi-select,
  *     built-in entry editor with entry folders, clear enabled / disabled toggle per entry)
+ * 10. Description Macros: tap-to-insert {{user}}, {{char}} and pronoun macro buttons under the
+ *     character Description, with an info panel explaining what each one means
  *  9. Custom Fonts: import fonts (.ttf/.otf/.woff/.woff2, dafont-style .zip, Google Fonts name or
  *     link) and choose them for the interface, chat text and message box
  *  8. Versions: several named versions of one persona's description, switched from a
@@ -42,6 +44,7 @@ function initSettings() {
     root.deleteOptions = Object.assign({ enabled: true }, root.deleteOptions || {});
     root.copyOptions = Object.assign({ enabled: true }, root.copyOptions || {});
     root.bookmarks = Object.assign({ enabled: true }, root.bookmarks || {});
+    root.descMacros = Object.assign({ enabled: true }, root.descMacros || {});
     root.fonts = Object.assign({ enabled: true, list: [] }, root.fonts || {});
     root.fonts.apply = Object.assign({ ui: "", chat: "", input: "" }, root.fonts.apply || {});
     if (!Array.isArray(root.fonts.list)) root.fonts.list = [];
@@ -747,6 +750,86 @@ function toolbarRefresh() {
     }
     toolbarAdd();
     bmMenuPlace();
+}
+
+/* ================================================================== */
+/* FEATURE 10: Description macro buttons                               */
+/* ================================================================== */
+/* A row of buttons under "Description" in the character editor. Tapping one inserts that macro
+ * at the cursor. The (i) button opens a short explanation of each macro.
+ * To change the list, edit DM_MACROS below. */
+
+const DM_MACROS = [
+    { macro: "{{user}}",   means: "your persona's name" },
+    { macro: "{{char}}",   means: "this character's name" },
+    { macro: "{{subj}}",   means: "she",     alt: "he / they",         example: "{{subj}} smiled." },
+    { macro: "{{obj}}",    means: "her",     alt: "him / them",        example: "Hugged {{obj}} tightly." },
+    { macro: "{{poss}}",   means: "her",     alt: "his / their",       example: "{{poss}} hand" },
+    { macro: "{{poss_p}}", means: "hers",    alt: "his / theirs",      example: "It was {{poss_p}}." },
+    { macro: "{{refl}}",   means: "herself", alt: "himself / themself", example: "by {{refl}}" },
+];
+
+const dmSettings = () => extension_settings[extensionName].descMacros;
+const dmEnabled = () => dmSettings().enabled !== false;
+
+// Puts text into the Description box at the cursor (or replaces the selection) and lets ST save it
+function dmInsert(text) {
+    const ta = document.getElementById("description_textarea");
+    if (!ta) return;
+    const start = typeof ta.selectionStart === "number" ? ta.selectionStart : ta.value.length;
+    const end = typeof ta.selectionEnd === "number" ? ta.selectionEnd : start;
+    ta.setRangeText(text, start, end, "end");
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function dmRender() {
+    if (!dmEnabled()) {
+        $("#aki_dm_bar").remove();
+        return;
+    }
+    if ($("#aki_dm_bar").length) return;
+
+    const bar = $(`<div id="aki_dm_bar"><div class="adm-chips"></div><div class="adm-panel" style="display:none"></div></div>`);
+    const chips = bar.find(".adm-chips");
+    const panel = bar.find(".adm-panel");
+
+    DM_MACROS.forEach(m => {
+        chips.append($("<div class='adm-chip' tabindex='0'>").attr("data-macro", m.macro).attr("title", `Insert ${m.macro}`).text(m.macro));
+    });
+    chips.append($("<div class='adm-info' tabindex='0' title='What do these mean?'><i class='fa-solid fa-circle-info'></i></div>"));
+
+    panel.append($("<div class='adm-note'>").text("Tap a macro to insert it where your cursor is in the description. Pronoun macros stand for the character's pronouns (shown here as she/her, with he/him and they/them in brackets)."));
+    DM_MACROS.forEach(m => {
+        const row = $("<div class='adm-row'>");
+        row.append($("<code class='adm-code'>").text(m.macro));
+        const meaning = $("<span class='adm-means'>").text(` = ${m.means}`);
+        if (m.alt) meaning.append($("<span class='adm-alt'>").text(` (${m.alt})`));
+        row.append(meaning);
+        if (m.example) row.append($("<div class='adm-ex'>").text(`e.g. ${m.example}`));
+        panel.append(row);
+    });
+    panel.append($("<div class='adm-note adm-warn'>").text("{{user}} and {{char}} are built into SillyTavern. The pronoun macros only get replaced if something in your setup fills them in."));
+
+    const anchor = $("#description_div").first();
+    if (anchor.length) anchor.after(bar);
+    else {
+        const textarea = $("#description_textarea").first();
+        if (!textarea.length) return;   // character editor not found
+        textarea.before(bar);
+    }
+}
+
+function initDescMacros() {
+    // keep the cursor in the box when tapping a button (desktop)
+    $(document).on("mousedown", "#aki_dm_bar .adm-chip", (e) => e.preventDefault());
+    $(document).on("click", "#aki_dm_bar .adm-chip", function () {
+        dmInsert(String($(this).attr("data-macro")));
+    });
+    $(document).on("click", "#aki_dm_bar .adm-info", function () {
+        $("#aki_dm_bar .adm-panel").slideToggle(120);
+        $(this).toggleClass("adm-info-on");
+    });
+    dmRender();
 }
 
 /* ================================================================== */
@@ -4946,6 +5029,13 @@ jQuery(async () => {
             toast("info", `Copy message ${copySettings().enabled ? "enabled" : "disabled"}`, "Copy Message");
         });
 
+        $("#aki_dm_enabled").prop("checked", dmEnabled()).on("input", function () {
+            dmSettings().enabled = Boolean($(this).prop("checked"));
+            save();
+            dmRender();
+            toast("info", `Description macro buttons ${dmSettings().enabled ? "enabled" : "disabled"}`, "Macros");
+        });
+
         $("#aki_fonts_enabled").prop("checked", fontsEnabled()).on("input", function () {
             fontSettings().enabled = Boolean($(this).prop("checked"));
             save();
@@ -5010,6 +5100,13 @@ jQuery(async () => {
         console.log(`[${extensionName}] ✅ Copy message ready`);
     } catch (error) {
         console.error(`[${extensionName}] ❌ Copy message failed:`, error);
+    }
+
+    try {
+        initDescMacros();
+        console.log(`[${extensionName}] ✅ Description macros ready`);
+    } catch (error) {
+        console.error(`[${extensionName}] ❌ Description macros failed:`, error);
     }
 
     try {
