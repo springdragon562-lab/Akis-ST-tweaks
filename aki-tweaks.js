@@ -783,7 +783,7 @@ function nkBuild(kind) {
                 <span class="aki-nick-title">Menu nickname</span>
                 <i class="fa-solid fa-circle-info aki-nick-info" tabindex="0" title="What is this?"></i>
             </div>
-            <div class="aki-nick-hint" style="display:none">A private nickname to help you organise. It only shows next to the name in menus and lists, never in chat, on the card or in the prompt.</div>
+            <div class="aki-nick-hint" style="display:none">A private nickname to help you organise. In the character and persona lists it is shown in place of the name (hover to see the real name). It never appears in chat, on the card or in the prompt.</div>
             <div class="aki-nick-row">
                 <input type="text" class="text_pole aki-nick-input" placeholder="No nickname set" maxlength="40" autocomplete="off" />
                 <div class="menu_button aki-nick-save" title="Save nickname"><i class="fa-solid fa-check"></i></div>
@@ -832,29 +832,43 @@ function nkRenderEditors() {
     if (pb.length) pb.find(".aki-nick-input").val(nkGet("persona", egoAvatar()));
 }
 
-function nkApplyTag(nameEl, nick) {
-    if (!nameEl.length) return;
-    const tag = nameEl.next(".aki-nick-tag");
-    if (!nick) {
-        tag.remove();
-    } else if (tag.length) {
-        if (tag.text() !== nick) tag.text(nick);
-    } else {
-        $("<small class='aki-nick-tag'>").text(nick).insertAfter(nameEl);
+// Shows the nickname in place of the name in a list entry (and puts the real name back when
+// there is no nickname). The real name is kept in data-aki-name and in the hover text.
+function nkApplyName(el, nick) {
+    if (!el.length) return;
+    const shown = el.attr("data-aki-shown");   // the nickname we put there last time, if any
+    const current = el.text();
+    let real = el.attr("data-aki-name");
+    // if we are not currently showing our nickname, whatever is there is the real name
+    if (real === undefined || shown === undefined || current !== shown) real = current;
+
+    if (nick) {
+        if (el.attr("data-aki-title") === undefined) el.attr("data-aki-title", el.attr("title") || "");
+        if (current !== nick) el.text(nick);
+        if (el.attr("data-aki-name") !== real) el.attr("data-aki-name", real);
+        if (el.attr("data-aki-shown") !== nick) el.attr("data-aki-shown", nick);
+        const tip = `${nick}\nName: ${real}`;
+        if (el.attr("title") !== tip) el.attr("title", tip);
+    } else if (shown !== undefined) {
+        if (current !== real) el.text(real);
+        const title = el.attr("data-aki-title");
+        if (title) el.attr("title", title);
+        else el.removeAttr("title");
+        el.removeAttr("data-aki-name data-aki-shown data-aki-title");
     }
 }
 
-// Adds (or removes) the little nickname tag next to names in the character and persona lists
+// Swaps names for nicknames in the character and persona lists (and back again when off)
 function nkAnnotate() {
     const on = nkEnabled();
     const chars = getContext().characters || [];
 
     $("#rm_print_characters_block .character_select").each(function () {
         const ch = chars[$(this).attr("data-chid")];
-        nkApplyTag($(this).find(".ch_name").first(), on && ch ? nkGet("char", ch.avatar) : "");
+        nkApplyName($(this).find(".ch_name").first(), on && ch ? nkGet("char", ch.avatar) : "");
     });
     $("#user_avatar_block .avatar-container").each(function () {
-        nkApplyTag($(this).find(".ch_name").first(), on ? nkGet("persona", $(this).attr("data-avatar-id")) : "");
+        nkApplyName($(this).find(".ch_name").first(), on ? nkGet("persona", $(this).attr("data-avatar-id")) : "");
     });
 }
 
