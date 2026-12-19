@@ -7,6 +7,8 @@
  *  5. Enlarge Avatar: tap a chat avatar to float it, drag / pinch / rotate / close
  *  6. Aki's Lorebook Manager: "Library" button in World Info (folders, covers, multi-select,
  *     built-in entry editor with entry folders, clear enabled / disabled toggle per entry)
+ * 11. Menu Nicknames: a private nickname for characters and personas, shown only in menus/lists
+ *     (never in chat or the prompt), edited from the character editor / persona panel
  * 10. Description Macros: tap-to-insert {{user}}, {{char}} and pronoun macro buttons under the
  *     character Description, with an info panel explaining what each one means
  *  9. Custom Fonts: import fonts (.ttf/.otf/.woff/.woff2, dafont-style .zip, Google Fonts name or
@@ -44,6 +46,9 @@ function initSettings() {
     root.deleteOptions = Object.assign({ enabled: true }, root.deleteOptions || {});
     root.copyOptions = Object.assign({ enabled: true }, root.copyOptions || {});
     root.bookmarks = Object.assign({ enabled: true }, root.bookmarks || {});
+    root.nicknames = Object.assign({ enabled: true, chars: {}, personas: {} }, root.nicknames || {});
+    if (!root.nicknames.chars || typeof root.nicknames.chars !== "object") root.nicknames.chars = {};
+    if (!root.nicknames.personas || typeof root.nicknames.personas !== "object") root.nicknames.personas = {};
     root.descMacros = Object.assign({ enabled: true }, root.descMacros || {});
     root.fonts = Object.assign({ enabled: true, list: [] }, root.fonts || {});
     root.fonts.apply = Object.assign({ ui: "", chat: "", input: "" }, root.fonts.apply || {});
@@ -753,6 +758,196 @@ function toolbarRefresh() {
 }
 
 /* ================================================================== */
+/* FEATURE 11: Menu nicknames (characters + personas)                  */
+/* ================================================================== */
+/* A private label for organising. It is stored in this extension's settings (keyed by the
+ * character's avatar file / the persona's avatar id) and only drawn next to names in the
+ * character list and persona list. It is never added to the chat, the card or the prompt. */
+
+const nkSettings = () => extension_settings[extensionName].nicknames;
+const nkEnabled = () => nkSettings().enabled !== false;
+const nkMap = (kind) => (kind === "char" ? nkSettings().chars : nkSettings().personas);
+const nkGet = (kind, key) => (key && nkMap(kind)[key]) || "";
+
+function nkCharAvatar() {
+    const ctx = getContext();
+    const id = ctx.characterId;
+    return id !== undefined && id !== null && ctx.characters && ctx.characters[id] ? String(ctx.characters[id].avatar || "") : "";
+}
+const nkKey = (kind) => (kind === "char" ? nkCharAvatar() : egoAvatar());
+
+function nkBuild(kind) {
+    return $(`
+        <div id="aki_nick_${kind}" class="aki-nick-block" data-kind="${kind}">
+            <div class="aki-nick-head">
+                <span class="aki-nick-title">Menu nickname</span>
+                <i class="fa-solid fa-circle-info aki-nick-info" tabindex="0" title="What is this?"></i>
+            </div>
+            <div class="aki-nick-hint" style="display:none">A private nickname to help you organise. It only shows next to the name in menus and lists, never in chat, on the card or in the prompt.</div>
+            <div class="aki-nick-row">
+                <input type="text" class="text_pole aki-nick-input" placeholder="No nickname set" maxlength="40" autocomplete="off" />
+                <div class="menu_button aki-nick-save" title="Save nickname"><i class="fa-solid fa-check"></i></div>
+                <div class="menu_button aki-nick-clear" title="Clear nickname"><i class="fa-solid fa-xmark"></i></div>
+            </div>
+        </div>
+    `);
+}
+
+// Makes sure both editor blocks exist in the right place and shows the saved value
+function nkRenderEditors() {
+    if (!nkEnabled()) {
+        $(".aki-nick-block").remove();
+        return;
+    }
+
+    // character editor: between the tags and Creator's Notes
+    let cb = $("#aki_nick_char");
+    if (!cb.length) {
+        cb = nkBuild("char");
+        const notes = $("#spoiler_free_desc").first();
+        if (notes.length) notes.before(cb);
+        else if ($("#tags_div").length) $("#tags_div").first().after(cb);
+        else cb = $();
+    }
+    if (cb.length) {
+        const key = nkCharAvatar();
+        cb.toggle(!!key);
+        cb.find(".aki-nick-input").val(nkGet("char", key));
+    }
+
+    // persona panel: under the persona buttons, above Versions and the description
+    let pb = $("#aki_nick_persona");
+    if (!pb.length) {
+        pb = nkBuild("persona");
+        const versions = $("#aki_ego_block").first();
+        const controls = $("#persona_controls").first();
+        if (versions.length) versions.before(pb);
+        else if (controls.length) controls.after(pb);
+        else {
+            const heading = $("#persona_description").prev("h4");
+            if (heading.length) heading.before(pb);
+            else pb = $();
+        }
+    }
+    if (pb.length) pb.find(".aki-nick-input").val(nkGet("persona", egoAvatar()));
+}
+
+function nkApplyTag(nameEl, nick) {
+    if (!nameEl.length) return;
+    const tag = nameEl.next(".aki-nick-tag");
+    if (!nick) {
+        tag.remove();
+    } else if (tag.length) {
+        if (tag.text() !== nick) tag.text(nick);
+    } else {
+        $("<small class='aki-nick-tag'>").text(nick).insertAfter(nameEl);
+    }
+}
+
+// Adds (or removes) the little nickname tag next to names in the character and persona lists
+function nkAnnotate() {
+    const on = nkEnabled();
+    const chars = getContext().characters || [];
+
+    $("#rm_print_characters_block .character_select").each(function () {
+        const ch = chars[$(this).attr("data-chid")];
+        nkApplyTag($(this).find(".ch_name").first(), on && ch ? nkGet("char", ch.avatar) : "");
+    });
+    $("#user_avatar_block .avatar-container").each(function () {
+        nkApplyTag($(this).find(".ch_name").first(), on ? nkGet("persona", $(this).attr("data-avatar-id")) : "");
+    });
+}
+
+function nkSave(kind, value) {
+    const key = nkKey(kind);
+    if (!key) { toast("error", "Nothing is selected", "Nicknames"); return; }
+    const text = String(value || "").trim().slice(0, 40);
+    if (text) nkMap(kind)[key] = text;
+    else delete nkMap(kind)[key];
+    save();
+    nkAnnotate();
+    toast("info", text ? "Nickname saved" : "Nickname cleared", "Nicknames");
+}
+
+function initNicknames() {
+    $(document).on("click", ".aki-nick-save", function () {
+        const block = $(this).closest(".aki-nick-block");
+        nkSave(block.attr("data-kind"), block.find(".aki-nick-input").val());
+    });
+    $(document).on("click", ".aki-nick-clear", function () {
+        const block = $(this).closest(".aki-nick-block");
+        block.find(".aki-nick-input").val("");
+        nkSave(block.attr("data-kind"), "");
+    });
+    $(document).on("keydown", ".aki-nick-input", function (e) {
+        if (e.key === "Enter") {
+            e.preventDefault();
+            const block = $(this).closest(".aki-nick-block");
+            nkSave(block.attr("data-kind"), $(this).val());
+        }
+    });
+    $(document).on("click", ".aki-nick-info", function () {
+        $(this).closest(".aki-nick-block").find(".aki-nick-hint").slideToggle(120);
+    });
+
+    // lists are rebuilt by SillyTavern all the time, so re-tag them when they change
+    let queued = null;
+    const queue = () => {
+        clearTimeout(queued);
+        queued = setTimeout(nkAnnotate, 60);
+    };
+    ["rm_print_characters_block", "user_avatar_block"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) new MutationObserver(queue).observe(el, { childList: true, subtree: true });
+    });
+
+    const later = () => setTimeout(() => { nkRenderEditors(); nkAnnotate(); }, 80);
+    $(document).on("click", ".character_select, #user_avatar_block .avatar-container, #persona-management-button", later);
+
+    const { eventSource, event_types } = ST;
+    if (eventSource && event_types) {
+        [event_types.CHAT_CHANGED, event_types.CHARACTER_EDITOR_OPENED, event_types.CHARACTER_PAGE_LOADED, event_types.PERSONA_CHANGED]
+            .filter(Boolean)
+            .forEach(ev => eventSource.on(ev, later));
+
+        if (event_types.CHARACTER_RENAMED) {
+            eventSource.on(event_types.CHARACTER_RENAMED, (oldAvatar, newAvatar) => {
+                const map = nkSettings().chars;
+                if (oldAvatar && newAvatar && map[oldAvatar] && oldAvatar !== newAvatar) {
+                    map[newAvatar] = map[oldAvatar];
+                    delete map[oldAvatar];
+                    save();
+                }
+                later();
+            });
+        }
+        if (event_types.CHARACTER_DELETED) {
+            eventSource.on(event_types.CHARACTER_DELETED, (payload) => {
+                const avatar = payload && payload.character && payload.character.avatar;
+                if (avatar && nkSettings().chars[avatar]) {
+                    delete nkSettings().chars[avatar];
+                    save();
+                }
+                later();
+            });
+        }
+        if (event_types.PERSONA_DELETED) {
+            eventSource.on(event_types.PERSONA_DELETED, (payload) => {
+                const id = payload && typeof payload === "object" ? payload.avatarId : payload;
+                if (id && nkSettings().personas[id]) {
+                    delete nkSettings().personas[id];
+                    save();
+                }
+                later();
+            });
+        }
+    }
+
+    nkRenderEditors();
+    nkAnnotate();
+}
+
+/* ================================================================== */
 /* FEATURE 10: Description macro buttons                               */
 /* ================================================================== */
 /* A row of buttons under "Description" in the character editor. Tapping one inserts that macro
@@ -1308,7 +1503,8 @@ function egoRender() {
     let block = $("#aki_ego_block");
     if (!block.length) {
         block = $(EGO_HTML);
-        const anchor = $("#persona_controls").first();
+        const nickBlock = $("#aki_nick_persona").first();
+        const anchor = nickBlock.length ? nickBlock : $("#persona_controls").first();
         if (anchor.length) {
             anchor.after(block);   // between the persona buttons and the description
         } else {
@@ -5029,6 +5225,14 @@ jQuery(async () => {
             toast("info", `Copy message ${copySettings().enabled ? "enabled" : "disabled"}`, "Copy Message");
         });
 
+        $("#aki_nick_enabled").prop("checked", nkEnabled()).on("input", function () {
+            nkSettings().enabled = Boolean($(this).prop("checked"));
+            save();
+            nkRenderEditors();
+            nkAnnotate();
+            toast("info", `Menu nicknames ${nkSettings().enabled ? "enabled" : "disabled"}`, "Nicknames");
+        });
+
         $("#aki_dm_enabled").prop("checked", dmEnabled()).on("input", function () {
             dmSettings().enabled = Boolean($(this).prop("checked"));
             save();
@@ -5100,6 +5304,13 @@ jQuery(async () => {
         console.log(`[${extensionName}] ✅ Copy message ready`);
     } catch (error) {
         console.error(`[${extensionName}] ❌ Copy message failed:`, error);
+    }
+
+    try {
+        initNicknames();
+        console.log(`[${extensionName}] ✅ Menu nicknames ready`);
+    } catch (error) {
+        console.error(`[${extensionName}] ❌ Menu nicknames failed:`, error);
     }
 
     try {
