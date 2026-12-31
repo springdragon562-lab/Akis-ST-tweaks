@@ -7,6 +7,8 @@
  *  5. Enlarge Avatar: tap a chat avatar to float it, drag / pinch / rotate / close
  *  6. Aki's Lorebook Manager: "Library" button in World Info (folders, covers, multi-select,
  *     built-in entry editor with entry folders, clear enabled / disabled toggle per entry)
+ * 12. RedBird Toolbox support: puts the Folders button on RedBird's Characters page and the
+ *     Library button in RedBird's lorebook panel and Global Toolbox, so both keep working there
  * 11. Menu Nicknames: a private nickname for characters and personas, shown only in menus/lists
  *     (never in chat or the prompt), edited from the character editor / persona panel
  * 10. Description Macros: tap-to-insert {{user}}, {{char}} and pronoun macro buttons under the
@@ -46,6 +48,7 @@ function initSettings() {
     root.deleteOptions = Object.assign({ enabled: true }, root.deleteOptions || {});
     root.copyOptions = Object.assign({ enabled: true }, root.copyOptions || {});
     root.bookmarks = Object.assign({ enabled: true }, root.bookmarks || {});
+    root.redbird = Object.assign({ enabled: true }, root.redbird || {});
     root.nicknames = Object.assign({ enabled: true, chars: {}, personas: {} }, root.nicknames || {});
     if (!root.nicknames.chars || typeof root.nicknames.chars !== "object") root.nicknames.chars = {};
     if (!root.nicknames.personas || typeof root.nicknames.personas !== "object") root.nicknames.personas = {};
@@ -755,6 +758,110 @@ function toolbarRefresh() {
     }
     toolbarAdd();
     bmMenuPlace();
+}
+
+/* ================================================================== */
+/* FEATURE 12: RedBird Toolbox support                                 */
+/* ================================================================== */
+/* The "RedBird Toolbox" extension (SillyTavern-RedBird-Tools) swaps SillyTavern's own character
+ * list and lorebook panel for its own screens, so the Folders and Library buttons I normally add
+ * to SillyTavern's panels are hidden there. This adds matching buttons to RedBird's screens.
+ * Folders and the Library still open my own windows, so everything else works unchanged. */
+
+const rbtSettings = () => extension_settings[extensionName].redbird;
+const rbtEnabled = () => rbtSettings().enabled !== false;
+const rbtShellOn = () => document.body.classList.contains("rbt-shell");
+const RBT_LIB_TITLES = ["世界书库", "Lorebook library"];
+
+function rbtMake(tag, props) {
+    const el = document.createElement(tag);
+    Object.assign(el, props);
+    return el;
+}
+
+function rbtSync() {
+    const on = rbtEnabled();
+
+    // 1. Characters page: a Folders button next to Import / New
+    const actions = document.querySelector(".rbt-home-actions");
+    const folderBtn = document.getElementById("aki_rbt_folder_btn");
+    if (!on || !fldEnabled()) {
+        if (folderBtn) folderBtn.remove();
+    } else if (actions && !(folderBtn && folderBtn.parentElement === actions)) {
+        if (folderBtn) folderBtn.remove();
+        const btn = rbtMake("button", {
+            type: "button",
+            id: "aki_rbt_folder_btn",
+            className: "rbt-home-btn aki-rbt-fld",
+            title: "Aki's character folders",
+        });
+        btn.innerHTML = '<i class="fa-solid fa-folder"></i> Folders';
+        actions.prepend(btn);
+    }
+
+    // 2. Lorebook panel title bar (RedBird's own editor): a Library button before the close button
+    const head = document.querySelector("#WorldInfo > .rbt-sheet-head");
+    if (head) {
+        let slot = head.querySelector(":scope > .aki-rbt-headslot");
+        if (!on || !libEnabled()) {
+            if (slot) slot.remove();
+        } else if (!slot) {
+            slot = rbtMake("span", { className: "aki-rbt-headslot rbt-titlebar-right rbt-scope" });
+            slot.innerHTML = '<button type="button" class="rbt-btn rbt-btn-soft rbt-btn-small aki-rbt-lib" title="Aki\'s Lorebook Manager"><i class="fa-solid fa-book-atlas"></i> Library</button>';
+            const anchor = head.querySelector(":scope > .rbt-wi-headright") || head.querySelector(":scope > .rbt-titlebar-x");
+            if (anchor) anchor.before(slot);
+            else head.append(slot);
+        }
+    }
+
+    // 3. Global Toolbox > Lorebooks: a Library button on the "Lorebook library" card
+    document.querySelectorAll(".rbt-card-section-title").forEach((title) => {
+        const name = (title.textContent || "").trim();
+        if (!RBT_LIB_TITLES.some(t => name.startsWith(t))) return;
+        const top = title.parentElement;
+        if (!top) return;
+        const mine = top.querySelector(".aki-rbt-lib");
+        if (!on || !libEnabled()) {
+            if (mine) (mine.closest(".aki-rbt-libwrap") || mine).remove();
+            return;
+        }
+        if (mine) return;
+        const btn = rbtMake("button", { type: "button", className: "rbt-btn rbt-btn-small aki-rbt-lib", title: "Aki's Lorebook Manager" });
+        btn.innerHTML = '<i class="fa-solid fa-book-atlas"></i> Library';
+        const actionsBox = top.querySelector(":scope > .rbt-card-section-actions");
+        if (actionsBox) {
+            actionsBox.prepend(btn);
+        } else {
+            const wrap = rbtMake("div", { className: "rbt-card-section-actions aki-rbt-libwrap" });
+            wrap.append(btn);
+            top.append(wrap);
+        }
+    });
+
+    // 4. keep "hide foldered cards" working on RedBird's character cards too
+    if (document.querySelector(".rbt-hcard")) fldQueueMark();
+}
+
+function initRedBird() {
+    $(document).on("click", "#aki_rbt_folder_btn", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        fldOpenList();
+    });
+    $(document).on("click", ".aki-rbt-lib", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        libOpen();
+    });
+
+    // RedBird draws its screens later and redraws them often, so re-check when the page changes
+    let queued = null;
+    const queue = () => {
+        clearTimeout(queued);
+        queued = setTimeout(rbtSync, 150);
+    };
+    new MutationObserver(queue).observe(document.body, { childList: true, subtree: true });
+    rbtSync();
 }
 
 /* ================================================================== */
@@ -2277,7 +2384,9 @@ async function fldOpenCharacter(avatar) {
 
     try {
         if (typeof ST.selectCharacterById === "function") {
-            await ST.selectCharacterById(String(chid), { switchMenu: true });
+            // RedBird's layout goes straight to the chat, so don't pop SillyTavern's card editor there
+            if (rbtShellOn()) await ST.selectCharacterById(String(chid));
+            else await ST.selectCharacterById(String(chid), { switchMenu: true });
         } else {
             const el = $(`#rm_print_characters_block .character_select[chid="${chid}"]`).first();
             if (!el.length) {
@@ -2290,7 +2399,7 @@ async function fldOpenCharacter(avatar) {
         console.error(`[${extensionName}] selectCharacterById failed:`, error);
     }
 
-    fldShowEditor();
+    if (!rbtShellOn()) fldShowEditor();
 }
 
 // Land on the character card editor, with the Character Management panel open
@@ -2320,8 +2429,17 @@ function fldMarkList() {
         $(this).toggleClass("aki-in-folder", !!avatar && inFolder.has(avatar));
     });
 
+    // RedBird's character cards have no avatar attribute, so read it from the thumbnail address
+    $(".rbt-hcard").each(function () {
+        const src = $(this).find(".rbt-hcard-img").attr("src") || "";
+        let file = "";
+        try { file = new URL(src, location.href).searchParams.get("file") || ""; } catch (e) { /* not a thumbnail address */ }
+        $(this).toggleClass("aki-in-folder", !!file && inFolder.has(file));
+    });
+
     // While searching, show everything so nothing is "lost" inside a folder
-    const searching = String($("#character_search_bar").val() || "").trim().length > 0;
+    const searching = String($("#character_search_bar").val() || "").trim().length > 0
+        || String($(".rbt-home-search input").val() || "").trim().length > 0;
     $("body").toggleClass("aki-hide-foldered", fldEnabled() && !!fldSettings().hideInList && !searching);
 }
 
@@ -2390,6 +2508,7 @@ function fldRefresh() {
     $("#aki_folder_btn").toggleClass("sn-hidden", !fldEnabled());
     if (!fldEnabled()) fldCloseAll();
     fldMarkList();
+    rbtSync();
 }
 
 /* ---------- Events ---------- */
@@ -3472,7 +3591,7 @@ async function libOpenInEditor(name) {
 
     // If we were opened from the ☰ menu, the World Info panel may be closed
     const panel = $("#WorldInfo");
-    if (panel.length && !panel.is(":visible")) $("#WIDrawerIcon").trigger("click");
+    if (panel.length && !panel.hasClass("openDrawer") && !panel.is(":visible")) $("#WIDrawerIcon").trigger("click");
 }
 
 function libToggleActive(name) {
@@ -4079,6 +4198,7 @@ function libInsertMenuFallback() {
 function libRefreshEnabled() {
     $("#aki_library_btn, #option_aki_library").toggleClass("sn-hidden", !libEnabled());
     if (!libEnabled()) libClose();
+    rbtSync();
 }
 
 function initLibrary() {
@@ -5239,6 +5359,13 @@ jQuery(async () => {
             toast("info", `Copy message ${copySettings().enabled ? "enabled" : "disabled"}`, "Copy Message");
         });
 
+        $("#aki_rbt_enabled").prop("checked", rbtEnabled()).on("input", function () {
+            rbtSettings().enabled = Boolean($(this).prop("checked"));
+            save();
+            rbtSync();
+            toast("info", `RedBird support ${rbtSettings().enabled ? "enabled" : "disabled"}`, "RedBird");
+        });
+
         $("#aki_nick_enabled").prop("checked", nkEnabled()).on("input", function () {
             nkSettings().enabled = Boolean($(this).prop("checked"));
             save();
@@ -5318,6 +5445,13 @@ jQuery(async () => {
         console.log(`[${extensionName}] ✅ Copy message ready`);
     } catch (error) {
         console.error(`[${extensionName}] ❌ Copy message failed:`, error);
+    }
+
+    try {
+        initRedBird();
+        console.log(`[${extensionName}] ✅ RedBird support ready`);
+    } catch (error) {
+        console.error(`[${extensionName}] ❌ RedBird support failed:`, error);
     }
 
     try {
