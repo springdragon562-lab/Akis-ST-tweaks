@@ -411,6 +411,7 @@
 .sn-selected .ft-check { color: var(--aki-accent); }
 
 /* Optional: hide cards that live in a folder from the main character list */
+body.aki-hide-foldered .rbt-hcard.aki-in-folder,
 body.aki-hide-foldered #rm_print_characters_block .character_select.aki-in-folder {
     display: none !important;
 }
@@ -1322,3 +1323,8 @@ select.ed-field {
 .aki-nick-row { display: flex; gap: 6px; align-items: center; }
 .aki-nick-row .aki-nick-input { flex: 1; min-width: 0; margin: 0; font-size: 16px; }
 .aki-nick-row .menu_button { width: 40px; height: 36px; margin: 0; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+
+/* ---- RedBird Toolbox support ---- */
+.aki-rbt-headslot { display: inline-flex; align-items: center; margin-right: 6px; }
+#WorldInfo:not(.rbt-wi-own) .aki-rbt-headslot { display: none; }
+.aki-rbt-lib i, #aki_rbt_folder_btn i { margin-right: 4px; }
